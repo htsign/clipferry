@@ -88,3 +88,7 @@ cd android && gradlew :protocol:test   # Rust 版と繋ぐ分は CLIPFERRY_PEER 
 `.github/workflows/ci.yml` は、環境変数もそろえて全部を実行し、exe と APK を作る。
 APK の署名を固定するには、リポジトリの Secrets に `CLIPFERRY_KEYSTORE_BASE64` と `CLIPFERRY_KEYSTORE_PASSWORD`
 （別名は `clipferry`）を登録する。登録しないと毎回違う鍵になり、上書きインストールできない。
+
+## ライセンス
+
+[MIT](LICENSE)
