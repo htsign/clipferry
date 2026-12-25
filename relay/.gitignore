@@ -1,0 +1,5 @@
+node_modules/
+.wrangler/
+.dev.vars*
+relay-key.txt
+worker-configuration.d.ts

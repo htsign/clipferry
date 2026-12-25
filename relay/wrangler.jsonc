@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "clipferry-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "ROOM", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  // アクセスキーは deploy-relay.bat が作り、シークレット RELAY_KEY として登録する
+  "secrets": { "required": ["RELAY_KEY"] },
+  "observability": { "enabled": false }
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">clipferry</string>
+    <string name="share_label">他の端末へ送る</string>
+    <string name="tile_label">クリップを送る</string>
+    <string name="watcher_label">clipferry 自動送信</string>
+    <string name="watcher_description">コピーしたことを検知して、その内容を他の端末へ自動で送ります。\n\n検知のために、押したボタンの名前と、画面に出たウィンドウの種類だけを見ます。入力した文字や画面の内容は読みません。パスワードなど、コピー元のアプリが「秘密」と指定した内容は送りません。</string>
+</resources>
