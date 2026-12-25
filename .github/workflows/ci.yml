@@ -34,6 +34,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
+          cache-read-only: true
       - run: npm ci
         working-directory: relay
       - run: npm run typecheck
@@ -50,7 +52,8 @@ jobs:
         env:
           CLIPFERRY_TEST_RELAY: http://127.0.0.1:18790
       - run: cargo build --locked -p clipferry-core --example peer
-      - run: ./gradlew :protocol:test
+      # peer と中継の中身は Gradle の入力に入らないので、キャッシュされた結果を使わせない
+      - run: ./gradlew :protocol:test --rerun
         working-directory: android
         env:
           CLIPFERRY_PEER: ${{ github.workspace }}/target/debug/examples/peer
