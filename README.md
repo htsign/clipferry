@@ -14,16 +14,16 @@ Windows と Android の間でクリップボードを共有するアプリ。テ
 
 | ファイル | 内容 | 必要なもの |
 |---|---|---|
-| `build-windows.bat` | `dist\clipferry.exe` | Rust 1.95 以降と Visual Studio の C++ ビルドツール |
-| `build-android.bat` | `dist\clipferry.apk` | Android SDK と JDK 17 以降（Android Studio に付属） |
-| `deploy-relay.bat` | WAN 用の中継を配置・更新 | Node.js と Cloudflare アカウント |
+| `build-windows.cmd` | `dist\clipferry.exe` | Rust 1.95 以降と Visual Studio の C++ ビルドツール |
+| `build-android.cmd` | `dist\clipferry.apk` | Android SDK と JDK 17 以降（Android Studio に付属） |
+| `deploy-relay.cmd` | WAN 用の中継を配置・更新 | Node.js と Cloudflare アカウント |
 
 ## 使い始める
 
 1. PC で `clipferry.exe` を起動し、「キーを作る」を押す。
 2. 他の PC では「リンクをコピー」で得たリンクを貼り付けて「参加する」を押す。
    Android では「QR コードを読み取る」を使う。初回だけカメラの許可を求める。
-3. WAN も使うなら、先に `deploy-relay.bat` を実行し、表示された URL とアクセスキーを PC の「設定」→「WAN」に入れる。
+3. WAN も使うなら、先に `deploy-relay.cmd` を実行し、表示された URL とアクセスキーを PC の「設定」→「WAN」に入れる。
    その後に表示したリンクと QR コードには、URL とキーも入る。
 
 初回の起動で Windows ファイアウォールの確認が出たら、「プライベート ネットワーク」を許可する。TCP と UDP の 47821 番を使う。

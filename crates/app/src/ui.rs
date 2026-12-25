@@ -757,7 +757,7 @@ impl Window {
                 ui.checkbox(&mut d.settings.relay_deposit, "相手が切断中なら、中継に預けて後で届ける");
                 weak(ui, "暗号化したまま最大 24 時間、最新 20 件まで。256 KB 以下の内容が対象です");
             });
-            weak(ui, "中継は deploy-relay.bat で用意できます。内容は端末側で暗号化するので、中継では読めません");
+            weak(ui, "中継は deploy-relay.cmd で用意できます。内容は端末側で暗号化するので、中継では読めません");
         });
         section(ui, "この PC", p, |ui| {
             ui.horizontal(|ui| {
