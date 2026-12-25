@@ -3,6 +3,18 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// 版は直下の Cargo.toml にだけ書く
+val appVersion = file("../../Cargo.toml").readText()
+    .lineSequence()
+    .dropWhile { it.substringBefore('#').trim() != "[workspace.package]" }
+    .drop(1)
+    .takeWhile { !it.trimStart().startsWith("[") }
+    .firstNotNullOfOrNull { Regex("""\s*version\s*=\s*"([^"]*)".*""").matchEntire(it)?.groupValues?.get(1) }
+    ?: error("Cargo.toml の [workspace.package] に version = \"X.Y.Z\" がありません")
+val (major, minor, patch) = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})""").matchEntire(appVersion)
+    ?.destructured?.toList()?.map(String::toInt)
+    ?: error("Cargo.toml の version は X.Y.Z（数字 3 つ、それぞれ 999 以下）にしてください: $appVersion")
+
 android {
     namespace = "jp.htsign.clipferry"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -12,8 +24,8 @@ android {
         minSdk = 29
         // 37 以上にすると、LAN への接続に実行時の許可（ACCESS_LOCAL_NETWORK）が必要になる
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = major * 1_000_000 + minor * 1_000 + patch
+        versionName = appVersion
     }
 
     signingConfigs {
