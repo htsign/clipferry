@@ -29,12 +29,12 @@ class CompareTest(unittest.TestCase):
 
 
 class CliTest(unittest.TestCase):
-    def test_prints_the_result_and_exits_with_zero(self):
+    def test_prints_the_result(self):
         result = run_cli("0.5.0", "0.5.1")
 
         self.assertEqual((result.returncode, result.stdout), (0, "up\n"), result.stderr)
 
-    def test_exits_with_non_zero_and_a_message_on_stderr_for_an_invalid_version(self):
+    def test_reports_an_invalid_version_as_an_error(self):
         result = run_cli("0.5.0", "0.5")
 
         self.assertNotEqual(result.returncode, 0)

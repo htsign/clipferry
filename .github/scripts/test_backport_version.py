@@ -63,13 +63,13 @@ def run_cli(*args):
 
 
 class CliTest(unittest.TestCase):
-    def test_prints_the_next_version_and_exits_with_zero(self):
+    def test_prints_the_next_version(self):
         result = run_cli("0.5.0", "0.5.2", "0.5.1")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "0.5.3\n")
 
-    def test_exits_with_non_zero_and_a_message_on_stderr_for_an_invalid_version(self):
+    def test_reports_an_invalid_version_as_an_error(self):
         result = run_cli("0.5.0", "v0.5.2", "0.5.1")
 
         self.assertNotEqual(result.returncode, 0)
@@ -77,7 +77,7 @@ class CliTest(unittest.TestCase):
         self.assertNotEqual(result.stderr, "")
         self.assertNotIn("Traceback", result.stderr)
 
-    def test_exits_with_non_zero_when_not_given_exactly_three_arguments(self):
+    def test_requires_exactly_three_arguments(self):
         cases = [
             ("two arguments", ["0.5.0", "0.5.2"]),
             ("four arguments", ["0.5.0", "0.5.2", "0.5.1", "0.5.1"]),

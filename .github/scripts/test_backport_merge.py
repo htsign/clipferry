@@ -159,7 +159,7 @@ class BackportMergeTest(unittest.TestCase):
         self.assertFalse(repo.has_ref("MERGE_HEAD"))
         self.assertEqual(repo.git("status", "--porcelain"), "")
 
-    def test_exits_with_3_and_keeps_head_when_main_only_merged_develop(self):
+    def test_has_nothing_to_backport_when_main_only_merged_develop(self):
         repo = self.repo
         repo.git("switch", "--create", "develop")
         repo.write("src/main.rs", MAIN_RS.replace("hello", "hello, develop"))
@@ -231,7 +231,7 @@ class BackportMergeTest(unittest.TestCase):
         self.assertEqual(result.stdout, "0.6.1\n")
         self.assertEqual(repo.read("Cargo.lock"), cargo_lock("0.6.1", bar="1.1.0", foo="1.0.1"))
 
-    def test_exits_with_2_and_leaves_no_merge_when_changes_conflict_outside_the_version_lines(self):
+    def test_gives_up_the_merge_when_changes_conflict_outside_the_version_lines(self):
         develop = version_files("0.5.2")
         hotfix = version_files("0.5.1")
         cases = [
@@ -268,7 +268,7 @@ class BackportMergeTest(unittest.TestCase):
 
                 self.assert_aborted(repo, result, head, 2, *conflicted)
 
-    def test_exits_with_1_without_a_traceback_when_the_hotfix_raised_the_minor(self):
+    def test_rejects_a_hotfix_that_raised_the_minor(self):
         repo = self.repo
         head = repo.diverge(hotfix={**HOTFIX, **version_files("0.6.0")})
 
@@ -277,7 +277,7 @@ class BackportMergeTest(unittest.TestCase):
         self.assert_aborted(repo, result, head, 1)
         self.assertNotEqual(result.stderr, "")
 
-    def test_exits_with_1_and_prints_usage_when_not_given_exactly_one_argument(self):
+    def test_requires_exactly_one_argument(self):
         cases = [
             ("no arguments", []),
             ("two arguments", ["main", "main"]),
@@ -294,7 +294,7 @@ class BackportMergeTest(unittest.TestCase):
                 self.assertIn("Usage", result.stderr)
                 self.assertEqual(repo.head(), head)
 
-    def test_exits_with_1_and_keeps_local_changes_when_git_merge_refuses_to_start(self):
+    def test_leaves_the_repository_untouched_when_git_merge_refuses_to_start(self):
         repo = self.repo
         head = repo.diverge(hotfix={"src/new.rs": "// hotfix\n", **version_files("0.5.1")})
         repo.write("src/new.rs", "local\n")
@@ -311,7 +311,7 @@ class BackportMergeTest(unittest.TestCase):
         self.assertEqual(repo.read("src/new.rs"), "local\n")
         self.assertEqual(repo.git("status", "--porcelain"), "?? src/new.rs")
 
-    def test_exits_with_1_when_there_are_multiple_merge_bases(self):
+    def test_rejects_multiple_merge_bases(self):
         repo = self.repo
         repo.git("switch", "--create", "develop")
         repo.write("src/app.rs", "// develop\n")
@@ -342,7 +342,7 @@ class BackportMergeTest(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertIn("merge base", result.stderr)
 
-    def test_exits_with_1_without_a_traceback_when_main_ref_does_not_exist(self):
+    def test_rejects_a_main_ref_that_does_not_exist(self):
         repo = self.repo
         repo.git("switch", "--create", "backport")
         head = repo.head()
@@ -354,7 +354,7 @@ class BackportMergeTest(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(repo.head(), head)
 
-    def test_exits_with_1_and_keeps_the_merge_in_progress_when_one_is_already_running(self):
+    def test_leaves_a_merge_already_in_progress_untouched(self):
         repo = self.repo
         repo.diverge()
         repo.git("switch", "--create", "other")
@@ -373,7 +373,7 @@ class BackportMergeTest(unittest.TestCase):
         self.assertEqual(repo.head(), head)
         self.assertEqual(repo.git("rev-parse", "MERGE_HEAD"), other)
 
-    def test_exits_with_1_and_leaves_no_merge_when_cargo_lock_of_main_is_unusable(self):
+    def test_gives_up_the_merge_when_cargo_lock_of_main_is_unusable(self):
         without_members = (
             'version = 4\n\n[[package]]\nname = "bar"\nversion = "1.0.0"\n'
             'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
@@ -391,7 +391,7 @@ class BackportMergeTest(unittest.TestCase):
 
                 self.assert_aborted(repo, result, head, 1, "Cargo.lock")
 
-    def test_exits_with_1_and_changes_nothing_when_tracked_files_have_uncommitted_changes(self):
+    def test_leaves_uncommitted_changes_in_tracked_files_untouched(self):
         cases = [
             ("unstaged change", False),
             ("staged change", True),
@@ -418,7 +418,7 @@ class BackportMergeTest(unittest.TestCase):
                 self.assertEqual(repo.git("status", "--porcelain"), status)
 
     @unittest.skipIf(sys.platform == "win32", "the hooks are shell scripts, which git on Windows does not run as written here")
-    def test_exits_with_1_and_aborts_the_merge_when_git_fails_after_starting_it(self):
+    def test_gives_up_the_merge_when_git_fails_after_starting_it(self):
         repo = self.repo
         head = repo.diverge()
         hooks = repo.path / ".git" / "hooks"
