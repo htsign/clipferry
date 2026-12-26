@@ -1,0 +1,8 @@
+{
+  "uniqueId": "org.publicsuffix:public_suffix_list",
+  "name": "Public Suffix List",
+  "website": "https://publicsuffix.org/",
+  "licenses": [
+    "MPL-2.0-public-suffix-list"
+  ]
+}

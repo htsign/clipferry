@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.aboutlibraries)
 }
 
 // 版は直下の Cargo.toml にだけ書く
@@ -56,6 +57,43 @@ android {
     }
     buildFeatures { compose = true; buildConfig = true }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+}
+
+aboutLibraries {
+    // 通信の状態で中身が変わらないように、ライセンスの本文は config に置いたものだけを使う
+    offlineMode = true
+    collect { configPath = file("../config") }
+}
+
+// ライセンス一覧に欠けがあれば、ビルドを失敗させる
+tasks.withType<com.mikepenz.aboutlibraries.plugin.AboutLibrariesTask>().configureEach {
+    doLast {
+        val root = groovy.json.JsonSlurper().parse(outputs.files.asFileTree.single { it.name == "aboutlibraries.json" }) as Map<*, *>
+        val licenses = root["licenses"] as Map<*, *>
+        val libraries = (root["libraries"] as List<*>).map { it as Map<*, *> }
+        // config の JSON が壊れていてもプラグインはログを出すだけで、config にしか無い項目が一覧から消える
+        check(libraries.any { it["uniqueId"] == "org.publicsuffix:public_suffix_list" }) {
+            "一覧に Public Suffix List がありません。android/config の JSON の書式を直してください"
+        }
+        // 依存から外れたライブラリの項目は、name の無いまま一覧に残る
+        val unused = libraries.filter { (it["name"] as String?).isNullOrBlank() }
+        check(unused.isEmpty()) {
+            "依存に無いライブラリの項目があります。android/config/libraries から消してください: " +
+                unused.joinToString { "${it["uniqueId"]}" }
+        }
+        val template = Regex("<<var|<(year|yyyy|owner|copyright holders?|name of (author|copyright (holder|owner)))>|\\[(year|fullname)\\]", RegexOption.IGNORE_CASE)
+        val bad = libraries.filter { library ->
+            val declared = (library["licenses"] as List<*>).map { licenses[it] as Map<*, *> }
+            val filled = declared.filterNot { (it["content"] as String?).isNullOrBlank() }
+            // POM が指す本文の無いライセンスは、同じ spdxId の本文を config で足していれば通す
+            declared.isEmpty() || filled.any { template.containsMatchIn(it["content"] as String) } ||
+                !filled.map { it["spdxId"] }.containsAll(declared.map { it["spdxId"] })
+        }
+        check(bad.isEmpty()) {
+            "ライセンスの本文が無いか雛形のままです。android/config の licenses と libraries に足してください: " +
+                bad.joinToString { "${it["uniqueId"]} ${it["licenses"]}" }
+        }
+    }
 }
 
 dependencies {
