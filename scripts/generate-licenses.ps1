@@ -34,23 +34,32 @@ Pop-Location
 if ($extracted -ne 0) { Fail "cargo-about を展開できません" }
 
 $app = Join-Path $root "crates\app"
-& (Join-Path $tools "$name\cargo-about.exe") generate --locked --fail -m (Join-Path $app "Cargo.toml") -o $Output (Join-Path $app "about.hbs")
-if ($LASTEXITCODE -ne 0) { Fail "cargo-about の実行に失敗しました" }
+# about.toml の指定で元のリポジトリから取る本文は、一時的な通信の失敗で欠けることがある
+$waits = @(10, 30)
+for ($attempt = 0; ; $attempt++) {
+    & (Join-Path $tools "$name\cargo-about.exe") generate --locked --fail -m (Join-Path $app "Cargo.toml") -o $Output (Join-Path $app "about.hbs")
+    if ($LASTEXITCODE -ne 0) { Fail "cargo-about の実行に失敗しました" }
 
-# cargo-about は、本文を見つけられないと雛形を出力して成功する
-$licenses = Get-Content $Output -Raw -Encoding UTF8 | ConvertFrom-Json
-$errors = @()
-foreach ($license in $licenses) {
-    if ($license.text -match "<(year|yyyy|owner|copyright holders?|name of (author|copyright (holder|owner)))>") {
-        $crates = ($license.crates | ForEach-Object { "$($_.name) $($_.version)" }) -join ", "
-        $errors += "$($license.id) の著作権表示が雛形のままです: $crates"
+    # cargo-about は、本文を見つけられないと雛形を出力して成功する
+    $licenses = Get-Content $Output -Raw -Encoding UTF8 | ConvertFrom-Json
+    $errors = @()
+    foreach ($license in $licenses) {
+        if ($license.text -match "<(year|yyyy|owner|copyright holders?|name of (author|copyright (holder|owner)))>") {
+            $crates = ($license.crates | ForEach-Object { "$($_.name) $($_.version)" }) -join ", "
+            $errors += "$($license.id) の著作権表示が雛形のままです: $crates"
+        }
     }
-}
-# このフォントの表示は about.toml の指定でだけ入る
-if (@($licenses | ForEach-Object { $_.id }) -notcontains "Bitstream-Vera") {
-    $errors += "Hack フォントのライセンスが入っていません: epaint_default_fonts"
-}
-if ($errors) {
+    # このフォントの表示は about.toml の指定でだけ入る
+    if (@($licenses | ForEach-Object { $_.id }) -notcontains "Bitstream-Vera") {
+        $errors += "Hack フォントのライセンスが入っていません: epaint_default_fonts"
+    }
+    if (-not $errors) { break }
+
+    # やり直しの cargo-about が失敗しても、検査に通らなかった一覧を残さない
     Remove-Item $Output
-    Fail (($errors -join "`n") + "`n上に failed to fetch の警告があれば、通信を確かめてもう一度実行してください`n警告が無ければ、crates\app\about.toml の clarify を直してください")
+    if ($attempt -ge $waits.Count) {
+        Fail (($errors -join "`n") + "`n上に failed to fetch の警告があれば、通信を確かめてもう一度実行してください`n警告が無ければ、crates\app\about.toml の clarify を直してください")
+    }
+    Write-Host "ライセンス一覧が検査に通らないので、$($waits[$attempt]) 秒待ってやり直します"
+    Start-Sleep -Seconds $waits[$attempt]
 }
