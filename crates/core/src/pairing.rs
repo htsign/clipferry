@@ -61,13 +61,7 @@ impl Pairing {
 
 /// 中継の URL を WebSocket 用に直す。暗号化しない接続はテスト用に localhost だけ認める
 pub fn relay_ws_base(url: &str) -> Result<Url, String> {
-    let s = url.trim();
-    let s = if s.contains("://") {
-        s.to_owned()
-    } else {
-        format!("https://{s}")
-    };
-    let mut u = Url::parse(&s).map_err(|_| "中継の URL が正しくありません".to_owned())?;
+    let mut u = parse_relay_url(url).map_err(|_| "中継の URL が正しくありません".to_owned())?;
     let local = matches!(u.host_str(), Some("localhost" | "127.0.0.1"));
     let scheme = match u.scheme() {
         "https" | "wss" => "wss",
@@ -77,6 +71,15 @@ pub fn relay_ws_base(url: &str) -> Result<Url, String> {
     u.set_scheme(scheme)
         .map_err(|_| "中継の URL が正しくありません".to_owned())?;
     Ok(u)
+}
+
+fn parse_relay_url(url: &str) -> Result<Url, url::ParseError> {
+    let s = url.trim();
+    if s.contains("://") {
+        Url::parse(s)
+    } else {
+        Url::parse(&format!("https://{s}"))
+    }
 }
 
 #[cfg(test)]
