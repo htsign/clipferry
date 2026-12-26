@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::Cryptography::*;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
@@ -19,6 +23,7 @@ use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -190,6 +195,84 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
         }
     };
     r.ok().map_err(err)
+}
+
+// ---- ファイルの選択 ---------------------------------------------------------
+
+/// 保存先を選ぶ画面を開き、選ばれたパスを返す。取り消されたら `None`
+/// 画面を閉じるまで戻らないので、ウィンドウのスレッドから呼ばない
+/// `owner` は画面を開いている間操作させないウィンドウ
+pub fn save_file_dialog(owner: Option<isize>, file_name: &str) -> io::Result<Option<PathBuf>> {
+    file_dialog(owner, file_name, true)
+}
+
+/// 開くファイルを選ぶ画面を開き、選ばれたパスを返す
+/// それ以外は `save_file_dialog` と同じ
+pub fn open_file_dialog(owner: Option<isize>) -> io::Result<Option<PathBuf>> {
+    file_dialog(owner, "", false)
+}
+
+fn file_dialog(owner: Option<isize>, file_name: &str, save: bool) -> io::Result<Option<PathBuf>> {
+    // SAFETY: 初期化と解除はこのスレッドで対にする。COM のオブジェクトは show_file_dialog の中で解放される
+    unsafe {
+        // 画面に読み込まれるシェル拡張には、STA を必要とするものがある
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+            .ok()
+            .map_err(err)?;
+        let result = show_file_dialog(owner, file_name, save);
+        CoUninitialize();
+        result
+    }
+}
+
+/// COM を初期化したスレッドで呼ぶ
+/// エラーは COM のオブジェクトを持ち得るので、`io::Error` に直して返す
+fn show_file_dialog(
+    owner: Option<isize>,
+    file_name: &str,
+    save: bool,
+) -> io::Result<Option<PathBuf>> {
+    let name = wide(file_name);
+    let filter = [COMDLG_FILTERSPEC {
+        pszName: w!("JSON ファイル (*.json)"),
+        pszSpec: w!("*.json"),
+    }];
+    // SAFETY: 渡す文字列は呼び出しの間有効。GetDisplayName の文字列は写した後に解放する
+    unsafe {
+        let dialog: IFileDialog = if save {
+            CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
+                .map_err(err)?
+                .into()
+        } else {
+            CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                .map_err(err)?
+                .into()
+        };
+        let options = dialog.GetOptions().map_err(err)?
+            | FOS_NOCHANGEDIR
+            | FOS_FORCEFILESYSTEM
+            | if save {
+                FOS_OVERWRITEPROMPT
+            } else {
+                FOS_FILEMUSTEXIST
+            };
+        dialog.SetOptions(options).map_err(err)?;
+        dialog.SetFileTypes(&filter).map_err(err)?;
+        dialog.SetDefaultExtension(w!("json")).map_err(err)?;
+        dialog.SetFileName(PCWSTR(name.as_ptr())).map_err(err)?;
+        if let Err(e) = dialog.Show(owner.map(|h| HWND(h as *mut _))) {
+            return if e.code() == ERROR_CANCELLED.to_hresult() {
+                Ok(None)
+            } else {
+                Err(err(e))
+            };
+        }
+        let item = dialog.GetResult().map_err(err)?;
+        let path = item.GetDisplayName(SIGDN_FILESYSPATH).map_err(err)?;
+        let result = PathBuf::from(OsString::from_wide(path.as_wide()));
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(Some(result))
+    }
 }
 
 // ---- ファイアウォール ------------------------------------------------------

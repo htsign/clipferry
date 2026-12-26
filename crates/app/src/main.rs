@@ -8,6 +8,7 @@ mod dib;
 mod font;
 mod licenses;
 mod platform;
+mod settings_file;
 mod ui;
 
 use app::{App, UiCmd};
