@@ -87,6 +87,11 @@ jobs:
                 echo "::error::Version $head_v is lower than $base_v on develop."
                 exit 1
               fi
+              # The merge result must pass the script tests too: changes from both sides can break them without a conflict.
+              if ! python3 -m unittest discover --start-directory .github/scripts --pattern 'test_*.py'; then
+                echo "::error::The script tests fail on the merge of $MAIN into develop. Fix the scripts on either branch and run Backport again on $MAIN."
+                exit 1
+              fi
               echo "result=merged" >> "$GITHUB_OUTPUT"
               echo "version=$version" >> "$GITHUB_OUTPUT" ;;
             2)
@@ -345,7 +350,8 @@ jobs:
           fi
 
       # The checks of a pull request opened with GITHUB_TOKEN wait for approval, so the required check "gate" of ci.yml never reports.
-      # This commit was built by the build job above and its version checked in prepare, so the result is set here instead.
+      # This commit was built by the build job above, and its version and scripts were checked in prepare, so the result is set
+      # here instead.
       - name: Report the required check
         run: |
           gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" --raw-field state=success --raw-field context=gate \
