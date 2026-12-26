@@ -37,11 +37,18 @@ pub struct App {
 }
 
 impl App {
-    pub fn start(config: Config, warning: Option<String>) -> std::io::Result<(Arc<Self>, Receiver<UiCmd>)> {
+    pub fn start(
+        config: Config,
+        warning: Option<String>,
+    ) -> std::io::Result<(Arc<Self>, Receiver<UiCmd>)> {
         let (ui_tx, ui_rx) = channel();
         let (jobs, job_rx) = channel();
         let (settings, secret, key, data, hkey) = (
-            config.settings.clone(), config.secret, config.relay_key.clone(), config.data_dir(), config.history_key,
+            config.settings.clone(),
+            config.secret,
+            config.relay_key.clone(),
+            config.data_dir(),
+            config.history_key,
         );
         let app = Arc::new(Self {
             config: Mutex::new(config),
@@ -62,12 +69,14 @@ impl App {
         })?;
         let _ = app.engine.set(engine);
         let weak = Arc::downgrade(&app);
-        std::thread::Builder::new().name("clipferry-worker".into()).spawn(move || {
-            while let Ok(job) = job_rx.recv() {
-                let Some(app) = weak.upgrade() else { return };
-                app.run_job(job);
-            }
-        })?;
+        std::thread::Builder::new()
+            .name("clipferry-worker".into())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let Some(app) = weak.upgrade() else { return };
+                    app.run_job(job);
+                }
+            })?;
         Ok((app, ui_rx))
     }
 
@@ -114,22 +123,32 @@ impl App {
                 let content = match raw {
                     RawClip::Text(t) => Content::Text(t),
                     RawClip::Files(f) => Content::Files(f),
-                    RawClip::Png(data) => Content::Image { mime: "image/png".into(), data },
+                    RawClip::Png(data) => Content::Image {
+                        mime: "image/png".into(),
+                        data,
+                    },
                     RawClip::Dib(d) => match crate::dib::to_png(&d) {
-                        Ok(data) => Content::Image { mime: "image/png".into(), data },
+                        Ok(data) => Content::Image {
+                            mime: "image/png".into(),
+                            data,
+                        },
                         Err(e) => {
-                            self.engine().log(format!("コピーされた画像を読めません: {e}"));
+                            self.engine()
+                                .log(format!("コピーされた画像を読めません: {e}"));
                             return;
                         }
                     },
                 };
                 if let Err(e) = self.engine().local_copy(content) {
-                    self.engine().log(format!("コピーされた内容を読めません: {e}"));
+                    self.engine()
+                        .log(format!("コピーされた内容を読めません: {e}"));
                 }
             }
             Job::Apply(clip) => match to_set_clip(&clip) {
                 Ok(c) => platform::set_clipboard(c),
-                Err(e) => self.engine().log(format!("クリップボードに入れられません: {e}")),
+                Err(e) => self
+                    .engine()
+                    .log(format!("クリップボードに入れられません: {e}")),
             },
             Job::SaveConfig => {
                 let r = lock(&self.config).save();
@@ -174,7 +193,13 @@ impl App {
         }
     }
 
-    pub fn update(&self, settings: Settings, ui: UiSettings, secret: Option<[u8; 32]>, relay_key: String) {
+    pub fn update(
+        &self,
+        settings: Settings,
+        ui: UiSettings,
+        secret: Option<[u8; 32]>,
+        relay_key: String,
+    ) {
         let hotkey_changed;
         {
             let mut c = lock(&self.config);
@@ -201,7 +226,12 @@ impl App {
     pub fn set_paused(&self, paused: bool) {
         let (mut s, ui, secret, key) = {
             let c = lock(&self.config);
-            (c.settings.clone(), c.ui.clone(), c.secret, c.relay_key.clone())
+            (
+                c.settings.clone(),
+                c.ui.clone(),
+                c.secret,
+                c.relay_key.clone(),
+            )
         };
         let mut before = lock(&self.before_pause);
         (s.send, s.receive) = if paused {
@@ -226,7 +256,10 @@ fn to_set_clip(c: &Clip) -> Result<SetClip, String> {
             } else {
                 crate::dib::encode_png(&img).map_err(|e| e.to_string())?
             };
-            SetClip::Image { png, dib: crate::dib::from_rgba(&img) }
+            SetClip::Image {
+                png,
+                dib: crate::dib::from_rgba(&img),
+            }
         }
         (_, Payload::Files { tops, .. }) => {
             let tops: Vec<_> = tops.iter().filter(|p| p.exists()).cloned().collect();
@@ -241,9 +274,11 @@ fn to_set_clip(c: &Clip) -> Result<SetClip, String> {
 
 pub fn files_label(c: &Clip) -> String {
     let names: Vec<_> = match &c.payload {
-        Payload::Files { tops, .. } => {
-            tops.iter().filter_map(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
-        }
+        Payload::Files { tops, .. } => tops
+            .iter()
+            .filter_map(|t| t.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect(),
         Payload::Bytes(_) => vec![],
     };
     names.join("、")

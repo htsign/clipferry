@@ -5,9 +5,12 @@ use crate::config::{Theme, UiSettings};
 use crate::platform::{self, SetClip};
 use clipferry_core::engine::lock;
 use clipferry_core::settings::HISTORY_MAX;
-use clipferry_core::{Entry, Id, Kind, LanStatus, Pairing, RelayStatus, Settings, Snapshot, now_ms};
+use clipferry_core::{
+    Entry, Id, Kind, LanStatus, Pairing, RelayStatus, Settings, Snapshot, now_ms,
+};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Key, Layout, RichText, Sense, Stroke, TextureHandle, Vec2, vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Key, Layout, RichText, Sense, Stroke,
+    TextureHandle, Vec2, vec2,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -29,13 +32,17 @@ pub fn run(app: &Arc<App>) -> eframe::Result {
         ..Default::default()
     };
     let app = app.clone();
-    eframe::run_native("clipferry", options, Box::new(move |cc| {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
-            platform::adopt_window(h.hwnd.get());
-        }
-        Ok(Box::new(Window::new(app, &cc.egui_ctx)))
-    }))
+    eframe::run_native(
+        "clipferry",
+        options,
+        Box::new(move |cc| {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
+                platform::adopt_window(h.hwnd.get());
+            }
+            Ok(Box::new(Window::new(app, &cc.egui_ctx)))
+        }),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,8 +79,16 @@ impl Draft {
         let on = self.settings.relay_enabled;
         self.secret.map(|secret| Pairing {
             secret,
-            relay_url: if on { self.settings.relay_url.trim().to_owned() } else { String::new() },
-            relay_key: if on { self.relay_key.trim().to_owned() } else { String::new() },
+            relay_url: if on {
+                self.settings.relay_url.trim().to_owned()
+            } else {
+                String::new()
+            },
+            relay_key: if on {
+                self.relay_key.trim().to_owned()
+            } else {
+                String::new()
+            },
         })
     }
 }
@@ -152,7 +167,8 @@ fn style(ctx: &egui::Context) {
     let mut f = egui::FontDefinitions::default();
     for (name, data) in [("jp", jp), ("emoji", emoji)] {
         let Some(d) = data else { continue };
-        f.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(d)));
+        f.font_data
+            .insert(name.into(), Arc::new(egui::FontData::from_static(d)));
         for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             // 等幅では、英数字に元の等幅フォントを使う
             let at = usize::from(fam == egui::FontFamily::Monospace);
@@ -169,7 +185,8 @@ fn style(ctx: &egui::Context) {
         s.visuals.weak_text_color = Some(Color32::from_rgb(0x55, 0x66, 0x6a));
         s.visuals.selection.bg_fill = Color32::from_rgb(0xa9, 0xd9, 0xd5);
         s.visuals.selection.stroke.color = Color32::from_rgb(0x08, 0x4a, 0x50);
-        s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0xb4, 0xc4, 0xc5));
+        s.visuals.widgets.inactive.bg_stroke =
+            Stroke::new(1.0, Color32::from_rgb(0xb4, 0xc4, 0xc5));
     });
     ctx.style_mut_of(egui::Theme::Dark, |s| {
         s.visuals.panel_fill = Color32::from_rgb(0x18, 0x1d, 0x1f);
@@ -178,7 +195,8 @@ fn style(ctx: &egui::Context) {
         s.visuals.weak_text_color = Some(Color32::from_rgb(0x9d, 0xad, 0xb0));
         s.visuals.selection.bg_fill = Color32::from_rgb(0x1e, 0x60, 0x62);
         s.visuals.selection.stroke.color = Color32::from_rgb(0xd8, 0xf5, 0xf1);
-        s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x4a, 0x58, 0x5b));
+        s.visuals.widgets.inactive.bg_stroke =
+            Stroke::new(1.0, Color32::from_rgb(0x4a, 0x58, 0x5b));
     });
     ctx.all_styles_mut(|s| {
         use egui::TextStyle::*;
@@ -195,8 +213,11 @@ fn style(ctx: &egui::Context) {
         s.spacing.interact_size.y = 26.0;
         let r = CornerRadius::same(6);
         for w in [
-            &mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active,
-            &mut s.visuals.widgets.open, &mut s.visuals.widgets.noninteractive,
+            &mut s.visuals.widgets.inactive,
+            &mut s.visuals.widgets.hovered,
+            &mut s.visuals.widgets.active,
+            &mut s.visuals.widgets.open,
+            &mut s.visuals.widgets.noninteractive,
         ] {
             w.corner_radius = r;
         }
@@ -219,7 +240,11 @@ impl Window {
         *lock(&app.ctx) = Some(ctx.clone());
         let (thumb_tx, thumb_rx) = channel();
         Self {
-            tab: if draft.secret.is_none() { Tab::Devices } else { Tab::History },
+            tab: if draft.secret.is_none() {
+                Tab::Devices
+            } else {
+                Tab::History
+            },
             app,
             query: String::new(),
             selected: 0,
@@ -255,11 +280,21 @@ impl Window {
         if busy && !force {
             return;
         }
-        self.draft.settings.lan_peers =
-            self.draft.peers.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
+        self.draft.settings.lan_peers = self
+            .draft
+            .peers
+            .lines()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect();
         self.draft.settings.normalize();
         let d = &self.draft;
-        self.app.update(d.settings.clone(), d.ui.clone(), d.secret, d.relay_key.trim().to_owned());
+        self.app.update(
+            d.settings.clone(),
+            d.ui.clone(),
+            d.secret,
+            d.relay_key.trim().to_owned(),
+        );
         set_theme(ctx, d.ui.theme);
         self.draft = Draft::read(&self.app);
         self.applied = self.draft.clone();
@@ -281,25 +316,44 @@ impl eframe::App for Window {
         let snap = self.app.engine().snapshot();
         let p = palette(ui);
         while let Ok((id, img)) = self.thumb_rx.try_recv() {
-            let t = img.map(|i| ctx.load_texture(format!("thumb-{id}"), i, egui::TextureOptions::LINEAR));
+            let t = img
+                .map(|i| ctx.load_texture(format!("thumb-{id}"), i, egui::TextureOptions::LINEAR));
             self.thumbs.insert(id, t);
         }
-        self.thumbs.retain(|id, _| snap.entries.iter().any(|e| e.id() == *id));
+        self.thumbs
+            .retain(|id, _| snap.entries.iter().any(|e| e.id() == *id));
 
-        let side = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(14, 10));
-        egui::Panel::top("tabs").frame(side).show_separator_line(false).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (t, name) in [(Tab::History, "履歴"), (Tab::Devices, "端末"), (Tab::Settings, "設定")] {
-                    let on = self.tab == t;
-                    let text = RichText::new(name).size(15.0).color(if on { p.on_accent } else { ui.visuals().text_color() });
-                    let b = egui::Button::new(text).fill(if on { p.accent } else { Color32::TRANSPARENT }).stroke(Stroke::NONE);
-                    if ui.add(b).clicked() {
-                        self.tab = t;
+        let side = egui::Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .inner_margin(egui::Margin::symmetric(14, 10));
+        egui::Panel::top("tabs")
+            .frame(side)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (t, name) in [
+                        (Tab::History, "履歴"),
+                        (Tab::Devices, "端末"),
+                        (Tab::Settings, "設定"),
+                    ] {
+                        let on = self.tab == t;
+                        let text = RichText::new(name).size(15.0).color(if on {
+                            p.on_accent
+                        } else {
+                            ui.visuals().text_color()
+                        });
+                        let b = egui::Button::new(text)
+                            .fill(if on { p.accent } else { Color32::TRANSPARENT })
+                            .stroke(Stroke::NONE);
+                        if ui.add(b).clicked() {
+                            self.tab = t;
+                        }
                     }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.status(ui, &snap, &p));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.status(ui, &snap, &p)
+                    });
+                });
             });
-        });
         egui::CentralPanel::default().frame(side).show(ui, |ui| {
             let warning = lock(&self.app.warning).clone();
             if let Some(w) = warning {
@@ -329,11 +383,13 @@ impl eframe::App for Window {
 }
 
 fn scroll(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        // スクロールバーと重ならないようにする
-        ui.set_max_width(ui.available_width() - 10.0);
-        f(ui);
-    });
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // スクロールバーと重ならないようにする
+            ui.set_max_width(ui.available_width() - 10.0);
+            f(ui);
+        });
 }
 
 fn note(ui: &mut egui::Ui, text: &str, color: Color32) {
@@ -346,10 +402,14 @@ fn weak(ui: &mut egui::Ui, text: &str) {
 
 fn section(ui: &mut egui::Ui, title: &str, p: &Palette, f: impl FnOnce(&mut egui::Ui)) {
     ui.label(RichText::new(title).heading());
-    egui::Frame::new().fill(p.row).corner_radius(8).inner_margin(12).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        f(ui);
-    });
+    egui::Frame::new()
+        .fill(p.row)
+        .corner_radius(8)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            f(ui);
+        });
     ui.add_space(12.0);
 }
 
@@ -397,14 +457,22 @@ impl Window {
                     if ui.button("やめる").clicked() {
                         self.confirm_clear = false;
                     }
-                    if ui.button(RichText::new("すべて消す").color(p.bad)).clicked() {
+                    if ui
+                        .button(RichText::new("すべて消す").color(p.bad))
+                        .clicked()
+                    {
                         self.app.engine().clear();
                         self.confirm_clear = false;
                     }
-                } else if ui.add_enabled(!snap.entries.is_empty(), egui::Button::new("消去…")).clicked() {
+                } else if ui
+                    .add_enabled(!snap.entries.is_empty(), egui::Button::new("消去…"))
+                    .clicked()
+                {
                     self.confirm_clear = true;
                 }
-                let e = egui::TextEdit::singleline(&mut self.query).hint_text("検索").desired_width(f32::INFINITY);
+                let e = egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("検索")
+                    .desired_width(f32::INFINITY);
                 let r = ui.add(e);
                 if r.changed() {
                     self.selected = 0;
@@ -416,36 +484,64 @@ impl Window {
             });
         });
         for t in &snap.transfers {
-            let f = if t.total == 0 { 1.0 } else { t.done as f32 / t.total as f32 };
+            let f = if t.total == 0 {
+                1.0
+            } else {
+                t.done as f32 / t.total as f32
+            };
             let way = if t.sending { "送信中" } else { "受信中" };
-            ui.add(egui::ProgressBar::new(f).fill(p.accent).desired_height(20.0).text(
-                RichText::new(format!("{way}: {}（{} / {}）", preview(&t.label, 24), size(t.done), size(t.total))).size(12.0),
-            ));
+            ui.add(
+                egui::ProgressBar::new(f)
+                    .fill(p.accent)
+                    .desired_height(20.0)
+                    .text(
+                        RichText::new(format!(
+                            "{way}: {}（{} / {}）",
+                            preview(&t.label, 24),
+                            size(t.done),
+                            size(t.total)
+                        ))
+                        .size(12.0),
+                    ),
+            );
         }
 
         let q = self.query.trim().to_lowercase();
-        let list: Vec<&Entry> = snap.entries.iter().filter(|e| q.is_empty() || matches(e, &q)).collect();
+        let list: Vec<&Entry> = snap
+            .entries
+            .iter()
+            .filter(|e| q.is_empty() || matches(e, &q))
+            .collect();
         if list.is_empty() {
             ui.add_space(60.0);
             ui.vertical_centered(|ui| {
                 if snap.entries.is_empty() {
                     ui.label("まだ何もコピーされていません");
-                    weak(ui, "この PC か、繋がっている端末でコピーすると、ここに並びます");
+                    weak(
+                        ui,
+                        "この PC か、繋がっている端末でコピーすると、ここに並びます",
+                    );
                 } else {
                     ui.label("見つかりません");
                 }
             });
             return;
         }
-        let (up, down, enter, esc) = ctx.input_mut(|i| (
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
-            i.key_pressed(Key::Enter),
-            i.key_pressed(Key::Escape),
-        ));
+        let (up, down, enter, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                i.key_pressed(Key::Enter),
+                i.key_pressed(Key::Escape),
+            )
+        });
         self.selected = self.selected.min(list.len() - 1);
         if up || down {
-            self.selected = if up { self.selected.saturating_sub(1) } else { (self.selected + 1).min(list.len() - 1) };
+            self.selected = if up {
+                self.selected.saturating_sub(1)
+            } else {
+                (self.selected + 1).min(list.len() - 1)
+            };
             self.scroll = true;
         }
         if esc {
@@ -453,23 +549,25 @@ impl Window {
         }
         let mut chosen = enter.then(|| list[self.selected].id());
         let mut removed = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
-            ui.set_max_width(ui.available_width() - 10.0);
-            for (i, e) in list.iter().enumerate() {
-                let on = i == self.selected;
-                let (r, del) = self.row(ui, e, on, p);
-                if on && self.scroll {
-                    r.scroll_to_me(None);
-                    self.scroll = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.set_max_width(ui.available_width() - 10.0);
+                for (i, e) in list.iter().enumerate() {
+                    let on = i == self.selected;
+                    let (r, del) = self.row(ui, e, on, p);
+                    if on && self.scroll {
+                        r.scroll_to_me(None);
+                        self.scroll = false;
+                    }
+                    if del {
+                        removed = Some(e.id());
+                    } else if r.clicked() {
+                        chosen = Some(e.id());
+                    }
                 }
-                if del {
-                    removed = Some(e.id());
-                } else if r.clicked() {
-                    chosen = Some(e.id());
-                }
-            }
-        });
+            });
         if let Some(id) = removed {
             self.app.engine().remove(id);
         } else if let Some(id) = chosen {
@@ -477,11 +575,18 @@ impl Window {
         }
     }
 
-    fn row(&mut self, ui: &mut egui::Ui, e: &Entry, on: bool, p: &Palette) -> (egui::Response, bool) {
+    fn row(
+        &mut self,
+        ui: &mut egui::Ui,
+        e: &Entry,
+        on: bool,
+        p: &Palette,
+    ) -> (egui::Response, bool) {
         let h = &e.clip.header;
         let image = h.kind == Kind::Image;
         let height = if image { 84.0 } else { 58.0 };
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        let (rect, resp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         if !ui.is_rect_visible(rect) {
             return (resp, false);
         }
@@ -508,7 +613,13 @@ impl Window {
                     ui.painter().image(t.id(), r, uv, Color32::WHITE);
                 }
                 Some(None) => {
-                    ui.painter().text(area.center(), Align2::CENTER_CENTER, "表示できません", FontId::proportional(12.0), text);
+                    ui.painter().text(
+                        area.center(),
+                        Align2::CENTER_CENTER,
+                        "表示できません",
+                        FontId::proportional(12.0),
+                        text,
+                    );
                 }
                 None => {}
             }
@@ -517,24 +628,42 @@ impl Window {
 
         // 削除ボタンは、指している行と選択中の行にだけ出す
         let del_rect = egui::Rect::from_center_size(
-            egui::pos2(inner.right() - 8.0, inner.center().y), Vec2::splat(26.0));
+            egui::pos2(inner.right() - 8.0, inner.center().y),
+            Vec2::splat(26.0),
+        );
         let mut deleted = false;
         let mut right = inner.right();
         if on || hover {
-            let r = ui.interact(del_rect, resp.id.with("del"), Sense::click()).on_hover_text("この項目を消す");
-            let c = if r.hovered() { p.bad } else { ui.visuals().weak_text_color() };
+            let r = ui
+                .interact(del_rect, resp.id.with("del"), Sense::click())
+                .on_hover_text("この項目を消す");
+            let c = if r.hovered() {
+                p.bad
+            } else {
+                ui.visuals().weak_text_color()
+            };
             let d = 4.5;
             let o = del_rect.center();
             for s in [1.0, -1.0] {
-                ui.painter().line_segment([o + vec2(-d, -d * s), o + vec2(d, d * s)], Stroke::new(1.6, c));
+                ui.painter().line_segment(
+                    [o + vec2(-d, -d * s), o + vec2(d, d * s)],
+                    Stroke::new(1.6, c),
+                );
             }
             deleted = r.clicked();
             right = del_rect.left() - 4.0;
         }
-        let clip = egui::Rect::from_min_max(egui::pos2(left, inner.top()), egui::pos2(right, inner.bottom()));
+        let clip = egui::Rect::from_min_max(
+            egui::pos2(left, inner.top()),
+            egui::pos2(right, inner.bottom()),
+        );
         let paint = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
         let line = |s: &str, size: f32, color: Color32| {
-            let mut job = egui::text::LayoutJob::simple_singleline(s.to_owned(), FontId::proportional(size), color);
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                s.to_owned(),
+                FontId::proportional(size),
+                color,
+            );
             job.wrap = egui::text::TextWrapping::truncate_at_width(clip.width());
             ui.painter().layout_job(job)
         };
@@ -545,7 +674,11 @@ impl Window {
             Kind::Files if h.items.len() > 1 => format!("{} 個 {}", h.items.len(), size(h.size)),
             Kind::Files => size(h.size),
         };
-        let meta = line(&format!("{} ・ {} ・ {kind}", h.origin_name, ago(h.ts)), 12.0, ui.visuals().weak_text_color());
+        let meta = line(
+            &format!("{} ・ {} ・ {kind}", h.origin_name, ago(h.ts)),
+            12.0,
+            ui.visuals().weak_text_color(),
+        );
         let gap = 3.0;
         let top = inner.center().y - (main.size().y + gap + meta.size().y) / 2.0;
         let y2 = top + main.size().y + gap;
@@ -562,12 +695,21 @@ impl Window {
         if self.thumb_asked.insert(e.id()) {
             let (clip, tx, ctx, id) = (e.clip.clone(), self.thumb_tx.clone(), ctx.clone(), e.id());
             std::thread::spawn(move || {
-                let img = clip.bytes().and_then(|b| crate::dib::decode(b).ok()).map(|i| {
-                    let k = (THUMB as f32 / i.width().max(i.height()) as f32).min(1.0);
-                    let (w, h) = ((i.width() as f32 * k) as u32, (i.height() as f32 * k) as u32);
-                    let s = image::imageops::thumbnail(&i, w.max(1), h.max(1));
-                    egui::ColorImage::from_rgba_unmultiplied([s.width() as usize, s.height() as usize], s.as_raw())
-                });
+                let img = clip
+                    .bytes()
+                    .and_then(|b| crate::dib::decode(b).ok())
+                    .map(|i| {
+                        let k = (THUMB as f32 / i.width().max(i.height()) as f32).min(1.0);
+                        let (w, h) = (
+                            (i.width() as f32 * k) as u32,
+                            (i.height() as f32 * k) as u32,
+                        );
+                        let s = image::imageops::thumbnail(&i, w.max(1), h.max(1));
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [s.width() as usize, s.height() as usize],
+                            s.as_raw(),
+                        )
+                    });
                 let _ = tx.send((id, img));
                 ctx.request_repaint();
             });
@@ -581,19 +723,25 @@ impl Window {
         let Some(pairing) = self.draft.pairing() else {
             section(ui, "最初の端末として使う", p, |ui| {
                 ui.label("この PC でペアリングキーを作ります。他の端末は、次に表示されるリンクか QR コードで参加します。");
-                let b = egui::Button::new(RichText::new("キーを作る").color(p.on_accent)).fill(p.accent);
+                let b = egui::Button::new(RichText::new("キーを作る").color(p.on_accent))
+                    .fill(p.accent);
                 if ui.add(b).clicked() {
                     self.draft.secret = Some(Pairing::generate().secret);
                 }
             });
-            section(ui, "他の端末に参加する", p, |ui| self.join_form(ui, p));
+            section(ui, "他の端末に参加する", p, |ui| {
+                self.join_form(ui, p)
+            });
             return;
         };
 
         section(ui, "繋がっている端末", p, |ui| {
             if snap.peers.is_empty() {
                 ui.label("まだどの端末とも繋がっていません");
-                weak(ui, "同じネットワークの端末は自動で見つかります。30 秒ほどかかることがあります");
+                weak(
+                    ui,
+                    "同じネットワークの端末は自動で見つかります。30 秒ほどかかることがあります",
+                );
             }
             for d in &snap.peers {
                 ui.horizontal(|ui| {
@@ -603,7 +751,10 @@ impl Window {
                         "android" => "Android",
                         o => o,
                     };
-                    let way = d.lan.as_ref().map_or_else(|| "WAN".into(), |a| format!("LAN（{}）", host(a)));
+                    let way = d
+                        .lan
+                        .as_ref()
+                        .map_or_else(|| "WAN".into(), |a| format!("LAN（{}）", host(a)));
                     weak(ui, &format!("{os} ・ {way}"));
                 });
             }
@@ -615,34 +766,62 @@ impl Window {
             ui.horizontal(|ui| {
                 let now = ui.input(|i| i.time);
                 let done = now - self.copied_at < 2.0;
-                if ui.button(if done { "コピーしました" } else { "リンクをコピー" }).clicked() {
+                if ui
+                    .button(if done {
+                        "コピーしました"
+                    } else {
+                        "リンクをコピー"
+                    })
+                    .clicked()
+                {
                     platform::set_clipboard(SetClip::Secret(link.clone()));
                     self.copied_at = now;
-                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(2));
                 }
-                if ui.button(if self.show_link { "QR コードを隠す" } else { "QR コードを表示" }).clicked() {
+                if ui
+                    .button(if self.show_link {
+                        "QR コードを隠す"
+                    } else {
+                        "QR コードを表示"
+                    })
+                    .clicked()
+                {
                     self.show_link = !self.show_link;
                 }
             });
             if self.show_link {
                 if self.qr.as_ref().is_none_or(|(l, _)| *l != link) {
                     self.qr = qr(&link).map(|i| {
-                        (link.clone(), ui.ctx().load_texture("qr", i, egui::TextureOptions::NEAREST))
+                        (
+                            link.clone(),
+                            ui.ctx()
+                                .load_texture("qr", i, egui::TextureOptions::NEAREST),
+                        )
                     });
                 }
                 if let Some((_, t)) = &self.qr {
                     let side = ui.available_width().min(260.0);
-                    ui.vertical_centered(|ui| ui.add(egui::Image::new((t.id(), Vec2::splat(side)))));
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Image::new((t.id(), Vec2::splat(side))))
+                    });
                 }
             }
-            weak(ui, "リンクと QR コードには鍵が入っています。自分の端末以外には渡さないでください。リンクは履歴に残らず、共有もされません");
+            weak(
+                ui,
+                "リンクと QR コードには鍵が入っています。自分の端末以外には渡さないでください。リンクは履歴に残らず、共有もされません",
+            );
         });
 
         section(ui, "他の端末のグループに移る", p, |ui| {
             self.join_form(ui, p);
             ui.separator();
             if self.confirm_reset {
-                note(ui, "キーを作り直すと、いまの端末とは繋がらなくなります。続けますか？", p.bad);
+                note(
+                    ui,
+                    "キーを作り直すと、いまの端末とは繋がらなくなります。続けますか？",
+                    p.bad,
+                );
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new("作り直す").color(p.bad)).clicked() {
                         self.draft.secret = Some(Pairing::generate().secret);
@@ -655,14 +834,24 @@ impl Window {
             } else if ui.button("ペアリングキーを作り直す…").clicked() {
                 self.confirm_reset = true;
             }
-            weak(ui, "端末をなくしたときは、キーを作り直して残りの端末を登録し直してください");
+            weak(
+                ui,
+                "端末をなくしたときは、キーを作り直して残りの端末を登録し直してください",
+            );
         });
     }
 
     fn join_form(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.label("他の端末でコピーしたリンクを貼り付けます。");
-        ui.add(egui::TextEdit::singleline(&mut self.join).hint_text("clipferry://pair?…").desired_width(f32::INFINITY));
-        if ui.add_enabled(!self.join.trim().is_empty(), egui::Button::new("参加する")).clicked() {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.join)
+                .hint_text("clipferry://pair?…")
+                .desired_width(f32::INFINITY),
+        );
+        if ui
+            .add_enabled(!self.join.trim().is_empty(), egui::Button::new("参加する"))
+            .clicked()
+        {
             match Pairing::from_link(&self.join) {
                 Ok(x) => {
                     self.draft.secret = Some(x.secret);
@@ -690,12 +879,26 @@ impl Window {
         section(ui, "履歴", p, |ui| {
             ui.horizontal(|ui| {
                 ui.label("保持する件数");
-                ui.add(egui::Slider::new(&mut d.settings.history_limit, 1..=HISTORY_MAX));
+                ui.add(egui::Slider::new(
+                    &mut d.settings.history_limit,
+                    1..=HISTORY_MAX,
+                ));
             });
-            ui.radio_value(&mut d.settings.history_persist, false, "メモリにだけ保持する");
+            ui.radio_value(
+                &mut d.settings.history_persist,
+                false,
+                "メモリにだけ保持する",
+            );
             weak(ui, "終了すると消えます。受信したファイルも消します");
-            ui.radio_value(&mut d.settings.history_persist, true, "ディスクにも記録し、再起動後に復元する");
-            weak(ui, "履歴は暗号化し、この PC のこのユーザーだけが読めるようにします。受信したファイルは、そのままの形で保存します");
+            ui.radio_value(
+                &mut d.settings.history_persist,
+                true,
+                "ディスクにも記録し、再起動後に復元する",
+            );
+            weak(
+                ui,
+                "履歴は暗号化し、この PC のこのユーザーだけが読めるようにします。受信したファイルは、そのままの形で保存します",
+            );
             ui.checkbox(&mut d.ui.close_on_pick, "項目を選んだらウィンドウを閉じる");
         });
         section(ui, "共有", p, |ui| {
@@ -709,25 +912,44 @@ impl Window {
             });
             ui.horizontal(|ui| {
                 ui.label("1 回の上限");
-                ui.add(egui::DragValue::new(&mut d.settings.max_mb).range(1..=2048).suffix(" MB"));
+                ui.add(
+                    egui::DragValue::new(&mut d.settings.max_mb)
+                        .range(1..=2048)
+                        .suffix(" MB"),
+                );
                 ui.label("WAN では");
-                ui.add(egui::DragValue::new(&mut d.settings.relay_max_mb).range(1..=100).suffix(" MB"));
+                ui.add(
+                    egui::DragValue::new(&mut d.settings.relay_max_mb)
+                        .range(1..=100)
+                        .suffix(" MB"),
+                );
             });
-            ui.checkbox(&mut d.ui.respect_exclusion, "パスワードなど、記録しない指定のあるコピーを無視する");
+            ui.checkbox(
+                &mut d.ui.respect_exclusion,
+                "パスワードなど、記録しない指定のあるコピーを無視する",
+            );
             ui.checkbox(&mut d.ui.notify, "受信したら通知を出す");
         });
         section(ui, "LAN", p, |ui| {
-            ui.checkbox(&mut d.settings.lan_enabled, "同じネットワークの端末と直接繋ぐ");
+            ui.checkbox(
+                &mut d.settings.lan_enabled,
+                "同じネットワークの端末と直接繋ぐ",
+            );
             match &snap.lan {
                 LanStatus::Error(e) => note(ui, e, p.bad),
-                LanStatus::Listening(n) => weak(ui, &format!("ポート {n}（TCP と UDP）で待ち受け中")),
+                LanStatus::Listening(n) => {
+                    weak(ui, &format!("ポート {n}（TCP と UDP）で待ち受け中"))
+                }
                 LanStatus::Off => {}
             }
             if platform::HAS_FIREWALL && d.settings.lan_enabled {
                 if ui.button("Windows ファイアウォールで許可…").clicked() {
                     platform::allow_firewall();
                 }
-                weak(ui, "LAN で繋がらないときに使います。管理者の確認が出ます。対象はプライベートとドメインのネットワークだけです");
+                weak(
+                    ui,
+                    "LAN で繋がらないときに使います。管理者の確認が出ます。対象はプライベートとドメインのネットワークだけです",
+                );
             }
             ui.add_enabled_ui(d.settings.lan_enabled, |ui| {
                 ui.horizontal(|ui| {
@@ -736,8 +958,12 @@ impl Window {
                     weak(ui, "全端末で同じ値にします");
                 });
                 ui.label("自動で見つからない相手（1 行に 1 つ）");
-                ui.add(egui::TextEdit::multiline(&mut d.peers).hint_text("192.168.10.5 または 名前:ポート")
-                    .desired_rows(2).desired_width(f32::INFINITY));
+                ui.add(
+                    egui::TextEdit::multiline(&mut d.peers)
+                        .hint_text("192.168.10.5 または 名前:ポート")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
             });
         });
         section(ui, "WAN（Cloudflare Workers）", p, |ui| {
@@ -750,23 +976,47 @@ impl Window {
             }
             ui.add_enabled_ui(d.settings.relay_enabled, |ui| {
                 ui.label("中継の URL");
-                ui.add(egui::TextEdit::singleline(&mut d.settings.relay_url)
-                    .hint_text("https://clipferry-relay.….workers.dev").desired_width(f32::INFINITY));
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.settings.relay_url)
+                        .hint_text("https://clipferry-relay.….workers.dev")
+                        .desired_width(f32::INFINITY),
+                );
                 ui.label("アクセスキー");
-                ui.add(egui::TextEdit::singleline(&mut d.relay_key).password(true).desired_width(f32::INFINITY));
-                ui.checkbox(&mut d.settings.relay_deposit, "相手が切断中なら、中継に預けて後で届ける");
-                weak(ui, "暗号化したまま最大 24 時間、最新 20 件まで。256 KB 以下の内容が対象です");
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.relay_key)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.checkbox(
+                    &mut d.settings.relay_deposit,
+                    "相手が切断中なら、中継に預けて後で届ける",
+                );
+                weak(
+                    ui,
+                    "暗号化したまま最大 24 時間、最新 20 件まで。256 KB 以下の内容が対象です",
+                );
             });
-            weak(ui, "中継は deploy-relay.cmd で用意できます。内容は端末側で暗号化するので、中継では読めません");
+            weak(
+                ui,
+                "中継は deploy-relay.cmd で用意できます。内容は端末側で暗号化するので、中継では読めません",
+            );
         });
         section(ui, "この PC", p, |ui| {
             ui.horizontal(|ui| {
                 ui.label("端末の名前");
-                ui.add(egui::TextEdit::singleline(&mut d.settings.device_name).desired_width(f32::INFINITY));
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.settings.device_name)
+                        .desired_width(f32::INFINITY),
+                );
             });
-            if ui.checkbox(&mut self.autostart, "Windows の起動時に常駐を始める").changed() {
+            if ui
+                .checkbox(&mut self.autostart, "Windows の起動時に常駐を始める")
+                .changed()
+            {
                 if let Err(e) = platform::set_autostart(self.autostart) {
-                    self.app.engine().log(format!("自動起動を変更できません: {e}"));
+                    self.app
+                        .engine()
+                        .log(format!("自動起動を変更できません: {e}"));
                 }
                 self.autostart = platform::autostart();
             }
@@ -779,11 +1029,14 @@ impl Window {
                     ui.toggle_value(&mut k.alt, "Alt");
                     ui.toggle_value(&mut k.shift, "Shift");
                     ui.toggle_value(&mut k.win, "Win");
-                    egui::ComboBox::from_id_salt("key").width(46.0).selected_text(k.key.to_string()).show_ui(ui, |ui| {
-                        for c in 'A'..='Z' {
-                            ui.selectable_value(&mut k.key, c, c.to_string());
-                        }
-                    });
+                    egui::ComboBox::from_id_salt("key")
+                        .width(46.0)
+                        .selected_text(k.key.to_string())
+                        .show_ui(ui, |ui| {
+                            for c in 'A'..='Z' {
+                                ui.selectable_value(&mut k.key, c, c.to_string());
+                            }
+                        });
                     // 修飾キーなしだと、ふだんの文字入力を奪ってしまう
                     if !k.is_valid() {
                         *k = before;
@@ -795,7 +1048,11 @@ impl Window {
             }
             ui.horizontal(|ui| {
                 ui.label("配色");
-                for (t, n) in [(Theme::System, "Windows に合わせる"), (Theme::Light, "明るい"), (Theme::Dark, "暗い")] {
+                for (t, n) in [
+                    (Theme::System, "Windows に合わせる"),
+                    (Theme::Light, "明るい"),
+                    (Theme::Dark, "暗い"),
+                ] {
                     ui.selectable_value(&mut d.ui.theme, t, n);
                 }
             });
@@ -835,7 +1092,11 @@ fn qr(s: &str) -> Option<egui::ColorImage> {
         .map(|i| {
             let (x, y) = (i % side, i / side);
             let inside = (quiet..quiet + n).contains(&x) && (quiet..quiet + n).contains(&y);
-            if inside && dark[(y - quiet) * n + x - quiet] == qrcode::Color::Dark { Color32::BLACK } else { Color32::WHITE }
+            if inside && dark[(y - quiet) * n + x - quiet] == qrcode::Color::Dark {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            }
         })
         .collect();
     Some(egui::ColorImage::new([side, side], px))

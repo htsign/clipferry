@@ -91,14 +91,33 @@ pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn dpapi(b: &[u8], seal: bool) -> io::Result<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr().cast_mut() };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: b.len() as u32,
+        pbData: b.as_ptr().cast_mut(),
+    };
     let mut out = CRYPT_INTEGER_BLOB::default();
     // SAFETY: input は呼び出しの間有効で、API は書き換えない。出力は LocalFree で解放する
     unsafe {
         if seal {
-            CryptProtectData(&input, w!("clipferry"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+            CryptProtectData(
+                &input,
+                w!("clipferry"),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
         } else {
-            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
         }
         .map_err(err)?;
         let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
@@ -129,7 +148,15 @@ pub fn autostart() -> bool {
     let mut len = (buf.len() * 2) as u32;
     // SAFETY: buf は len バイトの書き込み先として有効
     let r = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len))
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            RUN_NAME,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
     };
     if r != ERROR_SUCCESS {
         return false;
@@ -143,7 +170,14 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
     let r = unsafe {
         if on {
             let v = wide(run_command()?);
-            RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, REG_SZ.0, Some(v.as_ptr().cast()), (v.len() * 2) as u32)
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                RUN_NAME,
+                REG_SZ.0,
+                Some(v.as_ptr().cast()),
+                (v.len() * 2) as u32,
+            )
         } else {
             match RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME) {
                 ERROR_FILE_NOT_FOUND => ERROR_SUCCESS,
@@ -160,14 +194,25 @@ pub const HAS_FIREWALL: bool = true;
 
 /// この exe への受信を許可する。以前に拒否した規則が残っていると許可より優先されるので、先に消す
 pub fn allow_firewall() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     let exe = exe.display();
     let args = wide(format!(
         "/d /c \"netsh advfirewall firewall delete rule name=all dir=in program=\"{exe}\" & \
          netsh advfirewall firewall add rule name=clipferry dir=in action=allow program=\"{exe}\" profile=private,domain\""
     ));
     // SAFETY: args は終端付きの UTF-16
-    unsafe { ShellExecuteW(None, w!("runas"), w!("cmd.exe"), PCWSTR(args.as_ptr()), None, SW_HIDE) };
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            w!("cmd.exe"),
+            PCWSTR(args.as_ptr()),
+            None,
+            SW_HIDE,
+        )
+    };
 }
 
 // ---- 起動・終了 -----------------------------------------------------------
@@ -194,28 +239,31 @@ pub fn single_instance() -> bool {
 pub fn start_shell(app: Arc<App>) -> io::Result<()> {
     let _ = APP.set(app);
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new().name("clipferry-shell".into()).spawn(move || {
-        // SAFETY: ウィンドウの作成からメッセージループまで、すべてこのスレッドで行う
-        unsafe {
-            let h = match create_window() {
-                Ok(h) => h,
-                Err(e) => {
-                    let _ = tx.send(Err(err(e)));
-                    return;
+    std::thread::Builder::new()
+        .name("clipferry-shell".into())
+        .spawn(move || {
+            // SAFETY: ウィンドウの作成からメッセージループまで、すべてこのスレッドで行う
+            unsafe {
+                let h = match create_window() {
+                    Ok(h) => h,
+                    Err(e) => {
+                        let _ = tx.send(Err(err(e)));
+                        return;
+                    }
+                };
+                HWND_SHELL.store(h.0 as isize, Ordering::Release);
+                add_tray(h);
+                register_hotkey(h);
+                let r = AddClipboardFormatListener(h);
+                let _ = tx.send(r.map_err(err));
+                let mut m = MSG::default();
+                while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+                    DispatchMessageW(&m);
                 }
-            };
-            HWND_SHELL.store(h.0 as isize, Ordering::Release);
-            add_tray(h);
-            register_hotkey(h);
-            let r = AddClipboardFormatListener(h);
-            let _ = tx.send(r.map_err(err));
-            let mut m = MSG::default();
-            while GetMessageW(&mut m, None, 0, 0).0 > 0 {
-                DispatchMessageW(&m);
             }
-        }
-    })?;
-    rx.recv().unwrap_or_else(|_| Err(io::Error::other("監視スレッドを開始できません")))
+        })?;
+    rx.recv()
+        .unwrap_or_else(|_| Err(io::Error::other("監視スレッドを開始できません")))
 }
 
 pub fn stop_shell() {
@@ -226,12 +274,30 @@ unsafe fn create_window() -> windows::core::Result<HWND> {
     unsafe {
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
-        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst, lpszClassName: CLASS, ..Default::default() };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: inst,
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
         if RegisterClassW(&wc) == 0 {
             return Err(windows::core::Error::from_thread());
         }
         // 「TaskbarCreated」はメッセージ専用ウィンドウには届かないので、表示しない通常のウィンドウにする
-        CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("clipferry"), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            CLASS,
+            w!("clipferry"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(inst),
+            None,
+        )
     }
 }
 
@@ -258,7 +324,9 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         READ_TRIES.set(READ_TRIES.get() + 1);
                         SetTimer(Some(h), TIMER_READ, 100, None);
                     }
-                    Err(e) => app.engine().log(format!("クリップボードを読めません: {}", e.message())),
+                    Err(e) => app
+                        .engine()
+                        .log(format!("クリップボードを読めません: {}", e.message())),
                 }
             }
             WM_SET_CLIP => {
@@ -310,11 +378,28 @@ pub fn adopt_window(hwnd: isize) {
     let h = HWND(hwnd as *mut _);
     // SAFETY: h は呼び出し元のスレッドが作ったウィンドウ。アイコンは LR_SHARED なので解放は不要
     unsafe {
-        let Ok(inst) = GetModuleHandleW(None) else { return };
-        for (kind, w, hh) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
+        let Ok(inst) = GetModuleHandleW(None) else {
+            return;
+        };
+        for (kind, w, hh) in [
+            (ICON_BIG, SM_CXICON, SM_CYICON),
+            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+        ] {
             let (w, hh) = (GetSystemMetrics(w), GetSystemMetrics(hh));
-            if let Ok(i) = LoadImageW(Some(inst.into()), PCWSTR(1 as *const u16), IMAGE_ICON, w, hh, LR_SHARED) {
-                SendMessageW(h, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(i.0 as isize)));
+            if let Ok(i) = LoadImageW(
+                Some(inst.into()),
+                PCWSTR(1 as *const u16),
+                IMAGE_ICON,
+                w,
+                hh,
+                LR_SHARED,
+            ) {
+                SendMessageW(
+                    h,
+                    WM_SETICON,
+                    Some(WPARAM(kind as usize)),
+                    Some(LPARAM(i.0 as isize)),
+                );
             }
         }
         let _ = SetForegroundWindow(h);
@@ -346,7 +431,14 @@ unsafe fn tray_data(h: HWND) -> NOTIFYICONDATAW {
     unsafe {
         let (w, h) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
         if let Ok(inst) = GetModuleHandleW(None)
-            && let Ok(i) = LoadImageW(Some(inst.into()), PCWSTR(1 as *const u16), IMAGE_ICON, w, h, LR_SHARED)
+            && let Ok(i) = LoadImageW(
+                Some(inst.into()),
+                PCWSTR(1 as *const u16),
+                IMAGE_ICON,
+                w,
+                h,
+                LR_SHARED,
+            )
         {
             d.hIcon = HICON(i.0);
         }
@@ -371,7 +463,11 @@ unsafe fn show_menu(h: HWND, app: &App) {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(m, MF_STRING, MENU_OPEN, w!("開く"));
-        let check = if app.paused() { MF_CHECKED } else { MF_UNCHECKED };
+        let check = if app.paused() {
+            MF_CHECKED
+        } else {
+            MF_UNCHECKED
+        };
         let _ = AppendMenuW(m, MF_STRING | check, MENU_PAUSE, w!("共有を一時停止"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(m, MF_STRING, MENU_QUIT, w!("終了"));
@@ -380,7 +476,15 @@ unsafe fn show_menu(h: HWND, app: &App) {
         let _ = GetCursorPos(&mut p);
         // 前面にしておかないと、メニューの外をクリックしても閉じない
         let _ = SetForegroundWindow(h);
-        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, h, None);
+        let id = TrackPopupMenu(
+            m,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            p.x,
+            p.y,
+            None,
+            h,
+            None,
+        );
         let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(m);
         match id.0 as usize {
@@ -413,7 +517,12 @@ unsafe fn register_hotkey(h: HWND) {
     let Some(app) = APP.get() else { return };
     let k = lock(&app.config).ui.hotkey;
     let mut m = MOD_NOREPEAT;
-    for (on, f) in [(k.ctrl, MOD_CONTROL), (k.alt, MOD_ALT), (k.shift, MOD_SHIFT), (k.win, MOD_WIN)] {
+    for (on, f) in [
+        (k.ctrl, MOD_CONTROL),
+        (k.alt, MOD_ALT),
+        (k.shift, MOD_SHIFT),
+        (k.win, MOD_WIN),
+    ] {
         if on {
             m |= f;
         }
@@ -421,7 +530,11 @@ unsafe fn register_hotkey(h: HWND) {
     // SAFETY: h はこのスレッドのウィンドウ
     let r = unsafe {
         let _ = UnregisterHotKey(Some(h), HOTKEY_ID);
-        if k.enabled { RegisterHotKey(Some(h), HOTKEY_ID, m, k.key as u32) } else { Ok(()) }
+        if k.enabled {
+            RegisterHotKey(Some(h), HOTKEY_ID, m, k.key as u32)
+        } else {
+            Ok(())
+        }
     };
     *lock(&app.hotkey_error) = r.err().map(|_| format!("{k} は他のアプリが使っています"));
     app.repaint();
@@ -503,7 +616,12 @@ unsafe fn is_excluded() -> bool {
     if has(format(w!("ExcludeClipboardContentFromMonitorProcessing"))) {
         return true;
     }
-    [w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")].into_iter().any(|n| {
+    [
+        w!("CanIncludeInClipboardHistory"),
+        w!("CanUploadToCloudClipboard"),
+    ]
+    .into_iter()
+    .any(|n| {
         let f = format(n);
         // SAFETY: 呼び出し元がクリップボードを開いている
         has(f) && unsafe { get(f) }.is_some_and(|b| b.len() >= 4 && b[..4] == [0; 4])
@@ -518,14 +636,25 @@ unsafe fn read_clipboard(h: HWND, respect: bool) -> windows::core::Result<Option
             return Ok(None);
         }
         if has(u32::from(CF_HDROP.0)) {
-            let files = GetClipboardData(CF_HDROP.0.into()).map(|x| drop_files(HDROP(x.0))).unwrap_or_default();
+            let files = GetClipboardData(CF_HDROP.0.into())
+                .map(|x| drop_files(HDROP(x.0)))
+                .unwrap_or_default();
             return Ok((!files.is_empty()).then_some(RawClip::Files(files)));
         }
         // 表計算ソフトなどは文字と画像の両方を入れるので、文字を優先する
-        if let Some(b) = has(CF_UNICODETEXT.0.into()).then(|| get(CF_UNICODETEXT.0.into())).flatten() {
-            let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+        if let Some(b) = has(CF_UNICODETEXT.0.into())
+            .then(|| get(CF_UNICODETEXT.0.into()))
+            .flatten()
+        {
+            let u: Vec<u16> = b
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|c| *c != 0)
+                .collect();
             if !u.is_empty() {
-                return Ok(Some(RawClip::Text(String::from_utf16_lossy(&u).replace("\r\n", "\n"))));
+                return Ok(Some(RawClip::Text(
+                    String::from_utf16_lossy(&u).replace("\r\n", "\n"),
+                )));
             }
         }
         let png = format(w!("PNG"));
@@ -534,7 +663,10 @@ unsafe fn read_clipboard(h: HWND, respect: bool) -> windows::core::Result<Option
         {
             return Ok(Some(RawClip::Png(p.to_vec())));
         }
-        Ok(has(CF_DIB.0.into()).then(|| get(CF_DIB.0.into())).flatten().map(RawClip::Dib))
+        Ok(has(CF_DIB.0.into())
+            .then(|| get(CF_DIB.0.into()))
+            .flatten()
+            .map(RawClip::Dib))
     }
 }
 
@@ -562,7 +694,9 @@ pub fn set_clipboard(c: SetClip) {
 }
 
 unsafe fn flush_pending(h: HWND, app: &App) {
-    let Some(c) = lock(&PENDING).pop_front() else { return };
+    let Some(c) = lock(&PENDING).pop_front() else {
+        return;
+    };
     // SAFETY: h はこのスレッドのウィンドウ
     if let Err(e) = unsafe { write_clipboard(h, &c) } {
         if SET_TRIES.get() < 20 {
@@ -574,7 +708,8 @@ unsafe fn flush_pending(h: HWND, app: &App) {
             // SAFETY: 同上
             unsafe { SetTimer(Some(h), TIMER_SET, 100, None) };
         } else {
-            app.engine().log(format!("クリップボードに入れられません: {}", e.message()));
+            app.engine()
+                .log(format!("クリップボードに入れられません: {}", e.message()));
         }
     }
 }
@@ -588,7 +723,10 @@ unsafe fn write_clipboard(h: HWND, c: &SetClip) -> windows::core::Result<()> {
         match c {
             SetClip::Text(t) | SetClip::Secret(t) => {
                 if matches!(c, SetClip::Secret(_)) {
-                    put(format(w!("ExcludeClipboardContentFromMonitorProcessing")), &[0; 4])?;
+                    put(
+                        format(w!("ExcludeClipboardContentFromMonitorProcessing")),
+                        &[0; 4],
+                    )?;
                     put(format(w!("CanIncludeInClipboardHistory")), &[0; 4])?;
                     put(format(w!("CanUploadToCloudClipboard")), &[0; 4])?;
                 }
@@ -603,7 +741,10 @@ unsafe fn write_clipboard(h: HWND, c: &SetClip) -> windows::core::Result<()> {
             }
             SetClip::Files(files) => {
                 // DROPFILES: pFiles, pt.x, pt.y, fNC, fWide
-                let mut b: Vec<u8> = [20u32, 0, 0, 0, 1].into_iter().flat_map(u32::to_le_bytes).collect();
+                let mut b: Vec<u8> = [20u32, 0, 0, 0, 1]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect();
                 for f in files {
                     b.extend(wide(f).into_iter().flat_map(u16::to_le_bytes));
                 }
@@ -616,4 +757,3 @@ unsafe fn write_clipboard(h: HWND, c: &SetClip) -> windows::core::Result<()> {
     }
     Ok(())
 }
-
