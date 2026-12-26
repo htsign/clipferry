@@ -13,16 +13,22 @@ pub struct Pairing {
 
 impl Pairing {
     pub fn generate() -> Self {
-        Self { secret: random(), relay_url: String::new(), relay_key: String::new() }
+        Self {
+            secret: random(),
+            relay_url: String::new(),
+            relay_key: String::new(),
+        }
     }
 
     pub fn to_link(&self) -> String {
         let mut u = Url::parse("clipferry://pair").expect("固定の URL");
         {
             let mut q = u.query_pairs_mut();
-            q.append_pair("v", "1").append_pair("s", &URL_SAFE_NO_PAD.encode(self.secret));
+            q.append_pair("v", "1")
+                .append_pair("s", &URL_SAFE_NO_PAD.encode(self.secret));
             if !self.relay_url.is_empty() {
-                q.append_pair("r", &self.relay_url).append_pair("k", &self.relay_key);
+                q.append_pair("r", &self.relay_url)
+                    .append_pair("k", &self.relay_key);
             }
         }
         u.into()
@@ -33,7 +39,11 @@ impl Pairing {
         if u.scheme() != "clipferry" || u.host_str() != Some("pair") {
             return Err("ペアリングリンクの形式ではありません");
         }
-        let get = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+        let get = |k: &str| {
+            u.query_pairs()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.into_owned())
+        };
         if get("v").as_deref() != Some("1") {
             return Err("このリンクの形式には対応していません。アプリを更新してください");
         }
@@ -52,7 +62,11 @@ impl Pairing {
 /// 中継の URL を WebSocket 用に直す。暗号化しない接続はテスト用に localhost だけ認める
 pub fn relay_ws_base(url: &str) -> Result<Url, String> {
     let s = url.trim();
-    let s = if s.contains("://") { s.to_owned() } else { format!("https://{s}") };
+    let s = if s.contains("://") {
+        s.to_owned()
+    } else {
+        format!("https://{s}")
+    };
     let mut u = Url::parse(&s).map_err(|_| "中継の URL が正しくありません".to_owned())?;
     let local = matches!(u.host_str(), Some("localhost" | "127.0.0.1"));
     let scheme = match u.scheme() {
@@ -60,7 +74,8 @@ pub fn relay_ws_base(url: &str) -> Result<Url, String> {
         "http" | "ws" if local => "ws",
         _ => return Err("中継の URL は https で始めてください".into()),
     };
-    u.set_scheme(scheme).map_err(|_| "中継の URL が正しくありません".to_owned())?;
+    u.set_scheme(scheme)
+        .map_err(|_| "中継の URL が正しくありません".to_owned())?;
     Ok(u)
 }
 
@@ -74,7 +89,10 @@ mod tests {
         assert_eq!(Pairing::from_link(&p.to_link()).unwrap(), p);
         p.relay_url = "https://clipferry-relay.example.workers.dev".into();
         p.relay_key = "a+b/c=&d".into();
-        assert_eq!(Pairing::from_link(&format!("  {}\n", p.to_link())).unwrap(), p);
+        assert_eq!(
+            Pairing::from_link(&format!("  {}\n", p.to_link())).unwrap(),
+            p
+        );
         assert!(Pairing::from_link("https://example.com").is_err());
         assert!(Pairing::from_link("clipferry://pair?v=1&s=AAAA").is_err());
     }
@@ -82,7 +100,10 @@ mod tests {
     #[test]
     fn 平文の中継はローカルだけ() {
         assert_eq!(relay_ws_base("example.com").unwrap().scheme(), "wss");
-        assert_eq!(relay_ws_base("http://127.0.0.1:8787").unwrap().scheme(), "ws");
+        assert_eq!(
+            relay_ws_base("http://127.0.0.1:8787").unwrap().scheme(),
+            "ws"
+        );
         assert!(relay_ws_base("http://example.com").is_err());
     }
 }

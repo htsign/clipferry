@@ -19,16 +19,27 @@ pub fn decode(b: &[u8]) -> ImageResult<RgbaImage> {
 pub fn encode_png(img: &RgbaImage) -> ImageResult<Vec<u8>> {
     let mut out = Vec::new();
     PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
-        .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)?;
+        .write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgba8,
+        )?;
     Ok(out)
 }
 
 /// CF_DIB の透明度は信用できない（0 で埋めるアプリが多い）ため、不透明として扱う
 pub fn to_png(dib: &[u8]) -> ImageResult<Vec<u8>> {
-    let img = DynamicImage::from_decoder(BmpDecoder::new_without_file_header(Cursor::new(dib))?)?.into_rgb8();
+    let img = DynamicImage::from_decoder(BmpDecoder::new_without_file_header(Cursor::new(dib))?)?
+        .into_rgb8();
     let mut out = Vec::new();
     PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
-        .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)?;
+        .write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgb8,
+        )?;
     Ok(out)
 }
 
@@ -47,7 +58,9 @@ pub fn from_rgba(img: &RgbaImage) -> Vec<u8> {
     for row in img.rows().rev() {
         for p in row {
             let [r, g, b, a] = p.0;
-            let on_white = |c: u8| ((u32::from(c) * u32::from(a) + 255 * (255 - u32::from(a)) + 127) / 255) as u8;
+            let on_white = |c: u8| {
+                ((u32::from(c) * u32::from(a) + 255 * (255 - u32::from(a)) + 127) / 255) as u8
+            };
             out.extend_from_slice(&[on_white(b), on_white(g), on_white(r), 255]);
         }
     }

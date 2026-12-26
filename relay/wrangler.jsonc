@@ -7,7 +7,7 @@
     "bindings": [{ "name": "ROOM", "class_name": "Room" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
-  // アクセスキーは deploy-relay.bat が作り、シークレット RELAY_KEY として登録する
+  // アクセスキーは deploy-relay.cmd が作り、シークレット RELAY_KEY として登録する
   "secrets": { "required": ["RELAY_KEY"] },
   "observability": { "enabled": false }
 }

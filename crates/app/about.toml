@@ -1,0 +1,199 @@
+# exe に埋め込むライセンス一覧の設定 (scripts/generate-licenses.ps1 が使う)
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSL-1.0",
+    "Zlib",
+    "ISC",
+    "Unicode-3.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Bitstream-Vera",
+]
+
+# 以下は、著作権表示の入ったライセンス本文が自動では拾われないクレート
+# checksum が合わないと指定は使われず、生成のスクリプトが失敗する
+
+# クレートには license-mit があるが、ファイル名が小文字で拾われない
+
+[windows.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-collections.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-core.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-future.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-implement.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-interface.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-link.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-numerics.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-reference.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-result.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-strings.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-sys.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-targets.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-threading.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows-time.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+[windows_x86_64_msvc.clarify]
+license = "MIT"
+files = [
+    { path = "license-mit", checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383" },
+]
+
+# クレートにライセンスのファイルが無いので、元のリポジトリから取る
+
+[ecolor.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c" },
+]
+
+[eframe.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c" },
+]
+
+[egui.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c" },
+]
+
+[egui-winit.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c" },
+]
+
+[egui_glow.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c" },
+]
+
+[emath.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c" },
+]
+
+[epaint.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c" },
+]
+
+[accesskit.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3" },
+]
+
+[profiling.clarify]
+license = "MIT"
+git = [
+    { path = "LICENSE-MIT", checksum = "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333" },
+]
+
+# 本体は Apache-2.0、libm から取り込んだコードは MIT
+
+[dpi.clarify]
+license = "Apache-2.0 AND MIT"
+files = [
+    { path = "LICENSE", license = "Apache-2.0", checksum = "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a" },
+    { path = "LICENSE-LIBM-MIT", license = "MIT", checksum = "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997" },
+]
+
+# 同梱のフォント
+# 指定するとファイルの自動の検出が使われないので、全部を並べる
+# Hack-Regular.txt は Hack と Bitstream Vera の両方の表示を含む
+# egui-icons.txt は、ライセンスが emoji-icon-font-mit-license.txt と同じだという案内で本文が無いので、並べない
+
+[epaint_default_fonts.clarify]
+license = "MIT AND OFL-1.1 AND Ubuntu-font-1.0 AND Bitstream-Vera"
+files = [
+    { path = "fonts/emoji-icon-font-mit-license.txt", license = "MIT", checksum = "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1" },
+    { path = "fonts/OFL.txt", license = "OFL-1.1", checksum = "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2" },
+    { path = "fonts/UFL.txt", license = "Ubuntu-font-1.0", checksum = "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002" },
+    { path = "fonts/Hack-Regular.txt", license = "Bitstream-Vera", checksum = "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87" },
+]
+git = [
+    { path = "LICENSE-MIT", license = "MIT", checksum = "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c" },
+]

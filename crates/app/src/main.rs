@@ -6,6 +6,7 @@ mod app;
 mod config;
 mod dib;
 mod font;
+mod licenses;
 mod platform;
 mod ui;
 
@@ -28,7 +29,8 @@ fn main() {
         }
     };
     if let Err(e) = platform::start_shell(app.clone()) {
-        app.engine().log(format!("クリップボードを監視できません: {e}"));
+        app.engine()
+            .log(format!("クリップボードを監視できません: {e}"));
     }
     if show {
         app.open_window();

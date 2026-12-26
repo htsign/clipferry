@@ -12,10 +12,17 @@ pub fn center_lines(font: &mut [u8]) {
 fn patch(b: &mut [u8]) -> Option<()> {
     const ASCENT: f32 = 1.06;
     const DESCENT: f32 = -0.32;
-    let base = if b.get(..4)? == b"ttcf" { u32_at(b, 12)? as usize } else { 0 };
+    let base = if b.get(..4)? == b"ttcf" {
+        u32_at(b, 12)? as usize
+    } else {
+        0
+    };
     let count = u16_at(b, base + 4)? as usize;
     let table = |b: &[u8], tag: &[u8; 4]| {
-        (0..count).map(|i| base + 12 + i * 16).find(|r| b.get(*r..*r + 4) == Some(tag)).and_then(|r| u32_at(b, r + 8))
+        (0..count)
+            .map(|i| base + 12 + i * 16)
+            .find(|r| b.get(*r..*r + 4) == Some(tag))
+            .and_then(|r| u32_at(b, r + 8))
     };
     let upem = f32::from(u16_at(b, table(b, b"head")? as usize + 18)?);
     let values = [(ASCENT * upem) as i16, (DESCENT * upem) as i16, 0];
@@ -24,7 +31,8 @@ fn patch(b: &mut [u8]) -> Option<()> {
     let os2 = table(b, b"OS/2").map(|o| o as usize + 68);
     for at in [Some(hhea), os2].into_iter().flatten() {
         for (i, v) in values.iter().enumerate() {
-            b.get_mut(at + i * 2..at + i * 2 + 2)?.copy_from_slice(&v.to_be_bytes());
+            b.get_mut(at + i * 2..at + i * 2 + 2)?
+                .copy_from_slice(&v.to_be_bytes());
         }
     }
     Some(())
@@ -53,7 +61,10 @@ mod tests {
                 b[12..16].copy_from_slice(&(base as u32).to_be_bytes());
             }
             b[base + 5] = 3;
-            for (i, (tag, at)) in [(b"head", 100u32), (b"hhea", 200), (b"OS/2", 260)].into_iter().enumerate() {
+            for (i, (tag, at)) in [(b"head", 100u32), (b"hhea", 200), (b"OS/2", 260)]
+                .into_iter()
+                .enumerate()
+            {
                 let r = base + 12 + i * 16;
                 b[r..r + 4].copy_from_slice(tag);
                 b[r + 8..r + 12].copy_from_slice(&at.to_be_bytes());

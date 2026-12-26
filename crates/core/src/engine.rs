@@ -81,7 +81,12 @@ pub struct Snapshot {
 
 /// 接続ごとの送信キューに入れるもの
 pub enum Out {
-    Clip { clip: Arc<Clip>, exclude: Vec<Id>, store: bool, catchup: bool },
+    Clip {
+        clip: Arc<Clip>,
+        exclude: Vec<Id>,
+        store: bool,
+        catchup: bool,
+    },
     Hello,
     Ack(Id),
 }
@@ -154,13 +159,22 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Inner {
     pub fn settings(&self) -> Settings {
-        self.settings.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     pub fn device_id(&self) -> Id {
-        self.settings.read().unwrap_or_else(|e| e.into_inner()).device_id
+        self.settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .device_id
     }
     pub fn relay_key(&self) -> String {
-        self.relay_key.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.relay_key
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     pub fn hub(&self) -> MutexGuard<'_, Hub> {
         lock(&self.hub)
@@ -187,7 +201,11 @@ impl Inner {
     pub fn relay_hello(&self) -> Hello {
         let mut h = self.hello();
         if let LanStatus::Listening(port) = self.hub().lan_status {
-            h.lan = lan::local_nets().iter().map(|(ip, _)| format!("{ip}:{port}")).take(8).collect();
+            h.lan = lan::local_nets()
+                .iter()
+                .map(|(ip, _)| format!("{ip}:{port}"))
+                .take(8)
+                .collect();
         }
         h
     }
@@ -237,7 +255,11 @@ impl Inner {
     pub fn progress(&self, h: &Header, via: Via, sending: bool, done: u64) {
         {
             let mut hub = self.hub();
-            if let Some(t) = hub.transfers.iter_mut().find(|t| t.id == h.id && t.via == via) {
+            if let Some(t) = hub
+                .transfers
+                .iter_mut()
+                .find(|t| t.id == h.id && t.via == via)
+            {
                 t.done = done;
             } else {
                 let label = match (h.kind, h.items.as_slice()) {
@@ -246,14 +268,23 @@ impl Inner {
                     (Kind::Files, [one]) => one.name.clone(),
                     (Kind::Files, many) => format!("{} 個のファイル", many.len()),
                 };
-                hub.transfers.push(Transfer { id: h.id, via, sending, label, done, total: h.size });
+                hub.transfers.push(Transfer {
+                    id: h.id,
+                    via,
+                    sending,
+                    label,
+                    done,
+                    total: h.size,
+                });
             }
         }
         self.changed();
     }
 
     pub fn progress_end(&self, id: Id, via: Via) {
-        self.hub().transfers.retain(|t| !(t.id == id && t.via == via));
+        self.hub()
+            .transfers
+            .retain(|t| !(t.id == id && t.via == via));
         self.changed();
     }
 
@@ -317,11 +348,19 @@ impl Inner {
         {
             let mut hub = self.hub();
             for c in hub.lan.values() {
-                let _ = c.tx.send(Out::Clip { clip: clip.clone(), exclude: vec![], store: false, catchup: false });
+                let _ = c.tx.send(Out::Clip {
+                    clip: clip.clone(),
+                    exclude: vec![],
+                    store: false,
+                    catchup: false,
+                });
             }
             if s.relay_enabled {
                 let on_lan: Vec<Id> = hub.lan.keys().copied().collect();
-                let needed = hub.relay_peers.iter().any(|p| *p != s.device_id && !on_lan.contains(p));
+                let needed = hub
+                    .relay_peers
+                    .iter()
+                    .any(|p| *p != s.device_id && !on_lan.contains(p));
                 let store = small && s.relay_deposit;
                 // LAN で繋がっている相手には中継で送らない。LAN の切断はすぐには分からないので、
                 // 小さいものは返事を待ち、なければ中継で送り直す
@@ -331,15 +370,27 @@ impl Inner {
                 }
                 if h.size > s.relay_max_bytes() {
                     if needed {
-                        note = Some(format!("{} MB を超えるため中継には送りませんでした", s.relay_max_mb));
+                        note = Some(format!(
+                            "{} MB を超えるため中継には送りませんでした",
+                            s.relay_max_mb
+                        ));
                     }
                 } else if needed || store {
                     let sent = hub.relay_tx.as_ref().is_some_and(|tx| {
-                        tx.send(Out::Clip { clip: clip.clone(), exclude: on_lan, store, catchup: false }).is_ok()
+                        tx.send(Out::Clip {
+                            clip: clip.clone(),
+                            exclude: on_lan,
+                            store,
+                            catchup: false,
+                        })
+                        .is_ok()
                     });
                     if small {
                         let queued = sent.then(Instant::now);
-                        hub.relay_recent = Some(RelayRecent { clip: clip.clone(), queued });
+                        hub.relay_recent = Some(RelayRecent {
+                            clip: clip.clone(),
+                            queued,
+                        });
                     }
                 }
             }
@@ -360,11 +411,25 @@ impl Inner {
     fn resend_unacked(&self, clip: Arc<Clip>) {
         let mut hub = self.hub();
         let id = clip.header.id;
-        let missing: Vec<Id> = hub.unacked.extract_if(|(c, _)| *c == id).map(|(_, p)| p).collect();
+        let missing: Vec<Id> = hub
+            .unacked
+            .extract_if(|(c, _)| *c == id)
+            .map(|(_, p)| p)
+            .collect();
         if hub.relay_peers.iter().any(|p| missing.contains(p)) {
-            let exclude = hub.relay_peers.iter().filter(|p| !missing.contains(p)).copied().collect();
+            let exclude = hub
+                .relay_peers
+                .iter()
+                .filter(|p| !missing.contains(p))
+                .copied()
+                .collect();
             if let Some(tx) = &hub.relay_tx {
-                let _ = tx.send(Out::Clip { clip, exclude, store: false, catchup: false });
+                let _ = tx.send(Out::Clip {
+                    clip,
+                    exclude,
+                    store: false,
+                    catchup: false,
+                });
             }
         }
     }
@@ -377,7 +442,11 @@ pub trait MessageSink: Send {
 
 /// クリップをメッセージに分けて順に渡す。ファイルは読みながら送る
 pub async fn send_clip<S: MessageSink>(
-    inner: &Inner, clip: &Clip, catchup: bool, via: Via, sink: &mut S,
+    inner: &Inner,
+    clip: &Clip,
+    catchup: bool,
+    via: Via,
+    sink: &mut S,
 ) -> io::Result<()> {
     use crate::clip::Payload;
     let mut h = clip.header.clone();
@@ -401,7 +470,9 @@ pub async fn send_clip<S: MessageSink>(
         return Ok(());
     }
 
-    let Payload::Files { files, .. } = &clip.payload else { unreachable!() };
+    let Payload::Files { files, .. } = &clip.payload else {
+        unreachable!()
+    };
     if small {
         let mut all = Vec::with_capacity(h.size as usize);
         for (p, i) in files.iter().zip(&h.items) {
@@ -434,7 +505,11 @@ fn skip(inner: &Inner, name: &str, why: &str) -> io::Result<()> {
 
 /// 通信の失敗は Err、ファイル側の問題は Ok(Some(ファイル名, 理由)) で返す
 async fn send_files<S: MessageSink>(
-    inner: &Inner, h: &Header, files: &[PathBuf], via: Via, sink: &mut S,
+    inner: &Inner,
+    h: &Header,
+    files: &[PathBuf],
+    via: Via,
+    sink: &mut S,
 ) -> io::Result<Option<(String, String)>> {
     let mut buf = Vec::with_capacity(proto::CHUNK_SIZE);
     let mut index = 0u32;
@@ -448,7 +523,12 @@ async fn send_files<S: MessageSink>(
         while left > 0 {
             let room = (proto::CHUNK_SIZE - buf.len()) as u64;
             let n = match (&mut f).take(room.min(left)).read_to_end(&mut buf).await {
-                Ok(0) => return Ok(Some((item.name.clone(), "コピー後に内容が変わりました".into()))),
+                Ok(0) => {
+                    return Ok(Some((
+                        item.name.clone(),
+                        "コピー後に内容が変わりました".into(),
+                    )));
+                }
                 Ok(n) => n as u64,
                 Err(e) => return Ok(Some((item.name.clone(), e.to_string()))),
             };
@@ -503,7 +583,12 @@ impl Engine {
                 hub: Mutex::default(),
                 history: Mutex::new(history),
                 seen: Mutex::default(),
-                last: Mutex::new(Last { hash: None, changed: now_ms(), id: None, clip: None }),
+                last: Mutex::new(Last {
+                    hash: None,
+                    changed: now_ms(),
+                    id: None,
+                    clip: None,
+                }),
                 events: Box::new(events),
                 rt: handle,
                 lan_wake: tokio::sync::Notify::new(),
@@ -535,7 +620,12 @@ impl Engine {
             hub.relay_status = RelayStatus::Off;
         }
         let s = self.inner.settings();
-        let keys = self.inner.keys.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let keys = self
+            .inner
+            .keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(keys) = keys {
             let _g = self.rt().enter();
             if s.lan_enabled {
@@ -554,13 +644,21 @@ impl Engine {
         if matches!(&content, Content::Text(t) if t.trim_start().starts_with("clipferry://pair")) {
             return Ok(false);
         }
-        let Some((kind, items, payload, size)) = content.into_parts()? else { return Ok(false) };
+        let Some((kind, items, payload, size)) = content.into_parts()? else {
+            return Ok(false);
+        };
         let hash = crate::clip::content_hash(kind, &items, &payload);
         let s = self.inner.settings();
         let clip = Arc::new(Clip {
             header: Header {
-                id: Id::random(), origin: s.device_id, origin_name: s.device_name.clone(),
-                ts: now_ms(), kind, items, size, catchup: false,
+                id: Id::random(),
+                origin: s.device_id,
+                origin_name: s.device_name.clone(),
+                ts: now_ms(),
+                kind,
+                items,
+                size,
+                catchup: false,
             },
             payload,
         });
@@ -570,7 +668,10 @@ impl Engine {
                 return Ok(false);
             }
             *last = Last {
-                hash: Some(hash), changed: clip.header.ts, id: Some(clip.header.id), clip: Some(clip.clone()),
+                hash: Some(hash),
+                changed: clip.header.ts,
+                id: Some(clip.header.id),
+                clip: Some(clip.clone()),
             };
         }
         self.inner.mark_seen(clip.header.id);
@@ -596,8 +697,10 @@ impl Engine {
         {
             let mut last = lock(&self.inner.last);
             *last = Last {
-                hash: Some(clip.content_hash()), changed: clip.header.ts,
-                id: Some(clip.header.id), clip: Some(Arc::new(outgoing.clone())),
+                hash: Some(clip.content_hash()),
+                changed: clip.header.ts,
+                id: Some(clip.header.id),
+                clip: Some(Arc::new(outgoing.clone())),
             };
         }
         self.inner.mark_seen(outgoing.header.id);
@@ -638,11 +741,23 @@ impl Engine {
             same
         };
         let same_relay_key = self.inner.relay_key() == relay_key;
-        *self.inner.relay_key.write().unwrap_or_else(|e| e.into_inner()) = relay_key;
+        *self
+            .inner
+            .relay_key
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = relay_key;
         // 受信位置はこちらが持っている値が最新。部屋か中継が変わったら最初から数える
-        s.relay_seq = if same_keys && s.relay_url == old.relay_url { old.relay_seq } else { -1 };
+        s.relay_seq = if same_keys && s.relay_url == old.relay_url {
+            old.relay_seq
+        } else {
+            -1
+        };
         let seq = s.relay_seq;
-        *self.inner.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
+        *self
+            .inner
+            .settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = s.clone();
         if seq != old.relay_seq {
             self.inner.event(Event::RelaySeq(seq));
         }
@@ -672,24 +787,35 @@ impl Engine {
             .lan
             .values()
             .map(|c| PeerInfo {
-                id: c.hello.id, name: c.hello.name.clone(), platform: c.hello.platform.clone(),
-                lan: Some(c.addr.clone()), relay: hub.relay_peers.contains(&c.hello.id),
+                id: c.hello.id,
+                name: c.hello.name.clone(),
+                platform: c.hello.platform.clone(),
+                lan: Some(c.addr.clone()),
+                relay: hub.relay_peers.contains(&c.hello.id),
             })
             .collect();
-        for id in hub.relay_peers.iter().filter(|p| **p != me && !hub.lan.contains_key(p)) {
+        for id in hub
+            .relay_peers
+            .iter()
+            .filter(|p| **p != me && !hub.lan.contains_key(p))
+        {
             let h = hub.names.get(id);
             peers.push(PeerInfo {
                 id: *id,
                 name: h.map_or_else(|| "（接続中）".into(), |h| h.name.clone()),
                 platform: h.map(|h| h.platform.clone()).unwrap_or_default(),
-                lan: None, relay: true,
+                lan: None,
+                relay: true,
             });
         }
         peers.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
         Snapshot {
-            entries, peers,
-            lan: hub.lan_status.clone(), relay: hub.relay_status.clone(),
-            transfers: hub.transfers.clone(), log: hub.log.iter().cloned().collect(),
+            entries,
+            peers,
+            lan: hub.lan_status.clone(),
+            relay: hub.relay_status.clone(),
+            transfers: hub.transfers.clone(),
+            log: hub.log.iter().cloned().collect(),
         }
     }
 
@@ -733,6 +859,11 @@ impl Engine {
     pub fn peer_count(&self) -> usize {
         let me = self.inner.device_id();
         let hub = self.inner.hub();
-        hub.lan.len() + hub.relay_peers.iter().filter(|p| **p != me && !hub.lan.contains_key(p)).count()
+        hub.lan.len()
+            + hub
+                .relay_peers
+                .iter()
+                .filter(|p| **p != me && !hub.lan.contains_key(p))
+                .count()
     }
 }

@@ -18,35 +18,57 @@ fn main() {
         ..Settings::default()
     };
     let dir = std::env::temp_dir().join(format!("clipferry-peer-{}", std::process::id()));
-    let e = Engine::start(s, Some(p.secret), p.relay_key, dir, clipferry_core::crypto::random(), |e| {
-        if let Event::Received { clip, apply } = e {
-            let h = &clip.header;
-            let body = match (&clip.payload, clip.text()) {
-                (_, Some(t)) => t.to_owned(),
-                (Payload::Bytes(b), _) => clipferry_core::crypto::hex(&clipferry_core::crypto::sha256(b)),
-                (Payload::Files { files, .. }, _) => files
-                    .iter()
-                    .map(|f| {
-                        let b = std::fs::read(f).unwrap_or_default();
-                        let sum = clipferry_core::crypto::hex(&clipferry_core::crypto::sha256(&b));
-                        format!("{}={sum}", f.file_name().unwrap_or_default().to_string_lossy())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(","),
-            };
-            println!("RECV {:?} from={} apply={apply} {body}", h.kind, h.origin_name);
-        }
-    })
+    let e = Engine::start(
+        s,
+        Some(p.secret),
+        p.relay_key,
+        dir,
+        clipferry_core::crypto::random(),
+        |e| {
+            if let Event::Received { clip, apply } = e {
+                let h = &clip.header;
+                let body = match (&clip.payload, clip.text()) {
+                    (_, Some(t)) => t.to_owned(),
+                    (Payload::Bytes(b), _) => {
+                        clipferry_core::crypto::hex(&clipferry_core::crypto::sha256(b))
+                    }
+                    (Payload::Files { files, .. }, _) => files
+                        .iter()
+                        .map(|f| {
+                            let b = std::fs::read(f).unwrap_or_default();
+                            let sum =
+                                clipferry_core::crypto::hex(&clipferry_core::crypto::sha256(&b));
+                            format!(
+                                "{}={sum}",
+                                f.file_name().unwrap_or_default().to_string_lossy()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(","),
+                };
+                println!(
+                    "RECV {:?} from={} apply={apply} {body}",
+                    h.kind, h.origin_name
+                );
+            }
+        },
+    )
     .expect("起動");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let (cmd, arg) = line.split_once(' ').unwrap_or((&line, ""));
         let c = match cmd {
             "text" => Content::Text(arg.into()),
             "file" => Content::Files(vec![arg.into()]),
-            "image" => Content::Image { mime: "image/png".into(), data: std::fs::read(arg).expect("画像") },
+            "image" => Content::Image {
+                mime: "image/png".into(),
+                data: std::fs::read(arg).expect("画像"),
+            },
             "peers" => {
                 for p in e.snapshot().peers {
-                    println!("PEER {} {} lan={:?} relay={}", p.name, p.platform, p.lan, p.relay);
+                    println!(
+                        "PEER {} {} lan={:?} relay={}",
+                        p.name, p.platform, p.lan, p.relay
+                    );
                 }
                 continue;
             }

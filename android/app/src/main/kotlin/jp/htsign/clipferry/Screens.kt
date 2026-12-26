@@ -7,8 +7,10 @@ import android.os.PowerManager
 import android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS
 import android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
 import android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +70,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -385,7 +389,15 @@ private fun SettingsTab(app: App, state: State, resumed: Int, pad: PaddingValues
     val s by app.settings.collectAsState()
     val prefs by app.prefs.collectAsState()
     val relayKey by app.relayKey.collectAsState()
-    Page(pad) {
+    val focus = LocalFocusManager.current
+    var showLicenses by rememberSaveable { mutableStateOf(false) }
+    // ライセンスの画面から戻ったときに、元の位置を出す
+    val scroll = rememberScrollState()
+    if (showLicenses) {
+        LicensesPage(pad) { showLicenses = false }
+        return
+    }
+    Page(pad, scroll) {
         Section("自動送信") {
             val on = remember(resumed, state) { CopyWatcher.running }
             Text(if (on) "コピーを検知して自動で送ります" else "ユーザー補助で「clipferry 自動送信」を有効にすると、コピーしただけで送れます")
@@ -461,14 +473,63 @@ private fun SettingsTab(app: App, state: State, resumed: Int, pad: PaddingValues
             Section("記録") { state.log.takeLast(20).reversed().forEach { (t, m) -> Hint("${ago(t)}: $m") } }
         }
         Hint("clipferry ${BuildConfig.VERSION_NAME}")
+        OutlinedButton({
+            // 入力の途中の欄を反映してから、画面を移る
+            focus.clearFocus()
+            showLicenses = true
+        }) { Text("ライセンス情報を表示") }
+    }
+}
+
+// ---- ライセンス ----
+
+@Composable
+private fun LicensesPage(pad: PaddingValues, onBack: () -> Unit) {
+    val resources = LocalResources.current
+    val licenses by produceState(emptyList<License>(), resources) {
+        value = withContext(Dispatchers.IO) {
+            parseLicenses(resources.openRawResource(R.raw.aboutlibraries).bufferedReader().use { it.readText() })
+        }
+    }
+    BackHandler(onBack = onBack)
+    LazyColumn(
+        Modifier.fillMaxSize().padding(pad),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item { OutlinedButton(onBack) { Text("戻る") } }
+        item { Text("ライセンス情報", style = MaterialTheme.typography.titleLarge) }
+        items(licenses, key = { it.name }) { LicenseCard(it) }
+    }
+}
+
+@Composable
+private fun LicenseCard(license: License) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Card(colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainer), modifier = Modifier.fillMaxWidth()) {
+        Text(
+            "${if (open) "▾" else "▸"} ${license.name}",
+            Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "閉じる" else "開く") { open = !open }.padding(16.dp),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        if (open) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (text in license.texts) {
+                    Text(text.libraries, fontWeight = FontWeight.Medium)
+                    Hint(text.body)
+                }
+            }
+        }
     }
 }
 
 // ---- 部品 ----
 
 @Composable
-private fun Page(pad: PaddingValues, content: @Composable ColumnScope.() -> Unit) = Column(
-    Modifier.fillMaxSize().padding(pad).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+private fun Page(
+    pad: PaddingValues, scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit,
+) = Column(
+    Modifier.fillMaxSize().padding(pad).imePadding().verticalScroll(scroll).padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp), content = content,
 )
 

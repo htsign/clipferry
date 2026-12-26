@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
-use tokio_tungstenite::tungstenite::{self, Message as Ws, client::IntoClientRequest, http::HeaderValue};
+use tokio_tungstenite::tungstenite::{
+    self, Message as Ws, client::IntoClientRequest, http::HeaderValue,
+};
 
 const CONNECT: Duration = Duration::from_secs(20);
 const PING: Duration = Duration::from_secs(30);
@@ -65,20 +67,31 @@ async fn session(inner: &Arc<Inner>, keys: &Keys) -> (Failure, bool) {
     };
     let base = url.path().trim_end_matches('/').to_owned();
     url.set_path(&format!("{base}/v1/room/{}", hex(&keys.room)));
-    url.set_query(Some(&format!("device={}&since={}", s.device_id, s.relay_seq)));
+    url.set_query(Some(&format!(
+        "device={}&since={}",
+        s.device_id, s.relay_seq
+    )));
     let mut req = match url.as_str().into_client_request() {
         Ok(r) => r,
         Err(e) => return (Failure::Fatal(e.to_string()), false),
     };
     let Ok(auth) = HeaderValue::from_str(&format!("Bearer {}", inner.relay_key().trim())) else {
-        return (Failure::Fatal("アクセスキーに使えない文字があります".into()), false);
+        return (
+            Failure::Fatal("アクセスキーに使えない文字があります".into()),
+            false,
+        );
     };
     req.headers_mut().insert("Authorization", auth);
     let token = HeaderValue::from_str(&hex(&keys.relay_token)).expect("16 進文字列");
     req.headers_mut().insert("X-Room-Token", token);
 
     let ws = match timeout(CONNECT, tokio_tungstenite::connect_async(req)).await {
-        Err(_) => return (Failure::Retry("中継に接続できません（時間切れ）".into()), false),
+        Err(_) => {
+            return (
+                Failure::Retry("中継に接続できません（時間切れ）".into()),
+                false,
+            );
+        }
         Ok(Err(tungstenite::Error::Http(r))) => {
             let fail = match r.status().as_u16() {
                 401 => Failure::Fatal("中継のアクセスキーが違います".into()),
@@ -100,17 +113,29 @@ async fn session(inner: &Arc<Inner>, keys: &Keys) -> (Failure, bool) {
         let mut hub = inner.hub();
         let _ = out_tx.send(Out::Hello);
         // 切断はすぐには分からないので、直前に送った分も届いていない可能性がある
-        let resend = hub.relay_recent.take_if(|r| r.queued.is_none_or(|t| t.elapsed() < RESEND));
+        let resend = hub
+            .relay_recent
+            .take_if(|r| r.queued.is_none_or(|t| t.elapsed() < RESEND));
         if let Some(r) = resend {
             let clip = r.clip;
-            let _ = out_tx.send(Out::Clip { clip, exclude: vec![], store: s.relay_deposit, catchup: false });
+            let _ = out_tx.send(Out::Clip {
+                clip,
+                exclude: vec![],
+                store: s.relay_deposit,
+                catchup: false,
+            });
         }
         hub.relay_tx = Some(out_tx.clone());
         hub.relay_status = RelayStatus::Connected;
     }
     inner.changed();
 
-    let mut sink = RelaySink { tx, sealer: Sealer::relay(keys), exclude: vec![], store: false };
+    let mut sink = RelaySink {
+        tx,
+        sealer: Sealer::relay(keys),
+        exclude: vec![],
+        store: false,
+    };
     let send = async {
         let mut ping = interval(PING);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -150,8 +175,12 @@ async fn session(inner: &Arc<Inner>, keys: &Keys) -> (Failure, bool) {
             match m {
                 Ws::Text(t) => on_text(inner, &t, &out_tx),
                 Ws::Binary(b) => {
-                    let Some((kind, rest)) = b.split_first() else { continue };
-                    let Some((seq, f)) = rest.split_first_chunk::<8>() else { continue };
+                    let Some((kind, rest)) = b.split_first() else {
+                        continue;
+                    };
+                    let Some((seq, f)) = rest.split_first_chunk::<8>() else {
+                        continue;
+                    };
                     if let Some(m) = sealer.open(f).ok().and_then(|p| Message::decode(&p)) {
                         if let Message::Hello(h) = m {
                             inner.hub().names.insert(h.id, h);
@@ -172,7 +201,10 @@ async fn session(inner: &Arc<Inner>, keys: &Keys) -> (Failure, bool) {
         }
     };
     tokio::select! { () = send => {}, () = recv => {} }
-    (Failure::Retry("中継との接続が切れました。繋ぎ直しています".into()), true)
+    (
+        Failure::Retry("中継との接続が切れました。繋ぎ直しています".into()),
+        true,
+    )
 }
 
 fn on_text(inner: &Inner, t: &str, out: &mpsc::UnboundedSender<Out>) {
@@ -220,7 +252,8 @@ fn frame(sealer: &Sealer, exclude: &[Id], store: bool, plain: &[u8]) -> Vec<u8> 
     out
 }
 
-type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct RelaySink {
     tx: futures_util::stream::SplitSink<Socket, Ws>,
@@ -232,6 +265,8 @@ struct RelaySink {
 impl MessageSink for RelaySink {
     async fn write(&mut self, plain: Vec<u8>) -> io::Result<()> {
         let f = frame(&self.sealer, &self.exclude, self.store, &plain);
-        timeout(SILENCE, self.tx.send(Ws::Binary(f.into()))).await?.map_err(io::Error::other)
+        timeout(SILENCE, self.tx.send(Ws::Binary(f.into())))
+            .await?
+            .map_err(io::Error::other)
     }
 }

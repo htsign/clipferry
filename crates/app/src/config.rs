@@ -20,7 +20,14 @@ pub struct Hotkey {
 
 impl Default for Hotkey {
     fn default() -> Self {
-        Self { enabled: true, ctrl: true, alt: true, shift: false, win: false, key: 'V' }
+        Self {
+            enabled: true,
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            key: 'V',
+        }
     }
 }
 
@@ -32,7 +39,12 @@ impl Hotkey {
 
 impl std::fmt::Display for Hotkey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (on, name) in [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Shift"), (self.win, "Win")] {
+        for (on, name) in [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+            (self.win, "Win"),
+        ] {
             if on {
                 write!(f, "{name}+")?;
             }
@@ -105,17 +117,33 @@ impl Config {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 let bak = path.with_extension("json.broken");
                 let _ = std::fs::rename(&path, &bak);
-                warn = Some(format!("設定ファイルを読めなかったため初期化しました（元のファイル: {}）: {e}", bak.display()));
+                warn = Some(format!(
+                    "設定ファイルを読めなかったため初期化しました（元のファイル: {}）: {e}",
+                    bak.display()
+                ));
                 File::default()
             }),
             Err(_) => File::default(),
         };
-        let open = |s: &str| (!s.is_empty()).then(|| STANDARD.decode(s).ok().and_then(|b| platform::unprotect(&b)));
+        let open = |s: &str| {
+            (!s.is_empty()).then(|| {
+                STANDARD
+                    .decode(s)
+                    .ok()
+                    .and_then(|b| platform::unprotect(&b))
+            })
+        };
         let secret = open(&file.secret);
         let mut c = Self {
             secret: secret.clone().flatten().and_then(|b| b.try_into().ok()),
-            relay_key: open(&file.relay_key).flatten().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default(),
-            history_key: open(&file.history_key).flatten().and_then(|b| b.try_into().ok()).unwrap_or_else(random),
+            relay_key: open(&file.relay_key)
+                .flatten()
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default(),
+            history_key: open(&file.history_key)
+                .flatten()
+                .and_then(|b| b.try_into().ok())
+                .unwrap_or_else(random),
             settings: file.settings,
             ui: file.ui,
             dir,
@@ -145,15 +173,27 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let seal = |b: &[u8]| -> std::io::Result<String> { Ok(STANDARD.encode(platform::protect(b)?)) };
+        let seal =
+            |b: &[u8]| -> std::io::Result<String> { Ok(STANDARD.encode(platform::protect(b)?)) };
         let f = File {
             settings: self.settings.clone(),
             ui: self.ui.clone(),
-            secret: self.secret.map(|s| seal(&s)).transpose()?.unwrap_or_default(),
-            relay_key: if self.relay_key.is_empty() { String::new() } else { seal(self.relay_key.as_bytes())? },
+            secret: self
+                .secret
+                .map(|s| seal(&s))
+                .transpose()?
+                .unwrap_or_default(),
+            relay_key: if self.relay_key.is_empty() {
+                String::new()
+            } else {
+                seal(self.relay_key.as_bytes())?
+            },
             history_key: seal(&self.history_key)?,
         };
-        clipferry_core::history::write_atomic(&self.dir.join("clipferry.json"), &serde_json::to_vec_pretty(&f)?)
+        clipferry_core::history::write_atomic(
+            &self.dir.join("clipferry.json"),
+            &serde_json::to_vec_pretty(&f)?,
+        )
     }
 }
 
@@ -161,10 +201,18 @@ fn choose_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("CLIPFERRY_HOME") {
         return d.into();
     }
-    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     let fallback = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("clipferry"));
     match (exe, fallback) {
-        (Some(d), Some(f)) => if writable(&d) { d } else { f },
+        (Some(d), Some(f)) => {
+            if writable(&d) {
+                d
+            } else {
+                f
+            }
+        }
         (Some(d), None) => d,
         (None, Some(f)) => f,
         (None, None) => PathBuf::from("."),
