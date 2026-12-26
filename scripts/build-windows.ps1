@@ -18,6 +18,10 @@ function Check($what) {
 
 Need cargo "Rust が見つかりません。https://rustup.rs からインストールしてください"
 Set-Location $root
+$licenses = Join-Path $root "target\licenses.json"
+& (Join-Path $PSScriptRoot "generate-licenses.ps1") $licenses
+Check "ライセンス一覧の生成"
+$env:CLIPFERRY_LICENSES = $licenses
 cargo build --release --locked -p clipferry
 Check "ビルド"
 $dist = Join-Path $root "dist"

@@ -2,6 +2,7 @@
 
 use crate::app::{App, files_label, preview};
 use crate::config::{Theme, UiSettings};
+use crate::licenses::{self, License};
 use crate::platform::{self, SetClip};
 use clipferry_core::engine::lock;
 use clipferry_core::settings::HISTORY_MAX;
@@ -111,6 +112,8 @@ struct Window {
     confirm_clear: bool,
     copied_at: f64,
     autostart: bool,
+    /// Some の間は、設定の代わりにライセンスの画面を出す
+    licenses: Option<Vec<License>>,
     thumbs: HashMap<Id, Option<TextureHandle>>,
     thumb_asked: HashSet<Id>,
     thumb_tx: Sender<Decoded>,
@@ -259,6 +262,7 @@ impl Window {
             confirm_clear: false,
             copied_at: -10.0,
             autostart: platform::autostart(),
+            licenses: None,
             thumbs: HashMap::new(),
             thumb_asked: HashSet::new(),
             thumb_tx,
@@ -347,6 +351,7 @@ impl eframe::App for Window {
                             .stroke(Stroke::NONE);
                         if ui.add(b).clicked() {
                             self.tab = t;
+                            self.licenses = None;
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -366,7 +371,14 @@ impl eframe::App for Window {
             match self.tab {
                 Tab::History => self.history(ui, &snap, &p),
                 Tab::Devices => scroll(ui, |ui| self.devices(ui, &snap, &p)),
-                Tab::Settings => scroll(ui, |ui| self.settings(ui, &snap, &p)),
+                Tab::Settings => match &self.licenses {
+                    Some(list) => {
+                        if license_screen(ui, list) {
+                            self.licenses = None;
+                        }
+                    }
+                    None => scroll(ui, |ui| self.settings(ui, &snap, &p)),
+                },
             }
         });
         self.sync(&ctx, false);
@@ -1066,7 +1078,35 @@ impl Window {
             }
         });
         weak(ui, concat!("clipferry ", env!("CARGO_PKG_VERSION")));
+        if ui.button("ライセンス情報を表示").clicked() {
+            self.licenses = Some(licenses::embedded());
+        }
     }
+}
+
+/// 外部ライブラリのライセンスの画面。「戻る」が押されたら true を返す
+fn license_screen(ui: &mut egui::Ui, list: &[License]) -> bool {
+    let back = ui.button("戻る").clicked();
+    ui.label(RichText::new("ライセンス情報").heading());
+    if list.is_empty() {
+        ui.label("このビルドには、ライセンス一覧が含まれていません");
+        return back;
+    }
+    // 設定の画面とは別のスクロール位置を持つ
+    ui.push_id("licenses", |ui| {
+        scroll(ui, |ui| {
+            for license in list {
+                egui::CollapsingHeader::new(&license.name).show(ui, |ui| {
+                    for text in &license.texts {
+                        ui.label(RichText::new(&text.libraries).strong());
+                        weak(ui, &text.body);
+                        ui.add_space(8.0);
+                    }
+                });
+            }
+        });
+    });
+    back
 }
 
 fn host(addr: &str) -> &str {

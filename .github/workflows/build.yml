@@ -52,6 +52,9 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
+    # build.rs embeds this file, and fails the build when it cannot read it. The tests need it too, to read the list as the app does.
+    env:
+      CLIPFERRY_LICENSES: ${{ github.workspace }}/target/licenses.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,6 +64,8 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: ./scripts/generate-licenses.ps1 target/licenses.json
+        shell: pwsh
       - run: cargo test --locked --workspace
       - run: cargo build --locked --release --package clipferry
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

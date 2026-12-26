@@ -6,6 +6,7 @@ mod app;
 mod config;
 mod dib;
 mod font;
+mod licenses;
 mod platform;
 mod ui;
 
