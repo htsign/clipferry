@@ -30,7 +30,7 @@ android {
     }
 
     signingConfigs {
-        // 署名が変わると上書きインストールできないので、固定の鍵を使えるようにしてある（README 参照）
+        // 署名が変わると上書きインストールできないので、固定の鍵を使えるようにしてある
         val store = providers.environmentVariable("CLIPFERRY_KEYSTORE").orNull
         if (!store.isNullOrEmpty()) {
             create("release") {
