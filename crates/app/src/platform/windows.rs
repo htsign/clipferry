@@ -388,7 +388,7 @@ pub fn adopt_window(hwnd: isize) {
             let (w, hh) = (GetSystemMetrics(w), GetSystemMetrics(hh));
             if let Ok(i) = LoadImageW(
                 Some(inst.into()),
-                PCWSTR(1 as *const u16),
+                PCWSTR(std::ptr::without_provenance(1)),
                 IMAGE_ICON,
                 w,
                 hh,
@@ -433,7 +433,7 @@ unsafe fn tray_data(h: HWND) -> NOTIFYICONDATAW {
         if let Ok(inst) = GetModuleHandleW(None)
             && let Ok(i) = LoadImageW(
                 Some(inst.into()),
-                PCWSTR(1 as *const u16),
+                PCWSTR(std::ptr::without_provenance(1)),
                 IMAGE_ICON,
                 w,
                 h,
@@ -647,8 +647,10 @@ unsafe fn read_clipboard(h: HWND, respect: bool) -> windows::core::Result<Option
             .flatten()
         {
             let u: Vec<u16> = b
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .take_while(|c| *c != 0)
                 .collect();
             if !u.is_empty() {

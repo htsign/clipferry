@@ -154,9 +154,11 @@ pub enum Content {
     Files(Vec<PathBuf>),
 }
 
+type Parts = (Kind, Vec<Item>, Payload, u64);
+
 impl Content {
     /// フォルダーは中のファイルへ展開する。空なら None
-    pub fn into_parts(self) -> std::io::Result<Option<(Kind, Vec<Item>, Payload, u64)>> {
+    pub fn into_parts(self) -> std::io::Result<Option<Parts>> {
         Ok(match self {
             Content::Text(t) if t.is_empty() => None,
             Content::Text(t) => {

@@ -7,9 +7,11 @@ use clipferry_core::{Clip, Engine, Event, Kind, Payload, Settings};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+type Received = Arc<Mutex<Vec<(Arc<Clip>, bool)>>>;
+
 struct Node {
     engine: Engine,
-    got: Arc<Mutex<Vec<(Arc<Clip>, bool)>>>,
+    got: Received,
     _dir: tempfile::TempDir,
 }
 
@@ -29,7 +31,7 @@ fn node(name: &str, secret: [u8; 32], edit: impl FnOnce(&mut Settings)) -> Node 
         ..Settings::default()
     };
     edit(&mut s);
-    let got: Arc<Mutex<Vec<(Arc<Clip>, bool)>>> = Arc::default();
+    let got = Received::default();
     let g = got.clone();
     let engine = Engine::start(
         s,
