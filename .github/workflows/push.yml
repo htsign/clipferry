@@ -27,7 +27,7 @@ jobs:
       CLIPFERRY_KEYSTORE_BASE64: ${{ github.ref == 'refs/heads/main' && secrets.CLIPFERRY_KEYSTORE_BASE64 || '' }}
       CLIPFERRY_KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.CLIPFERRY_KEYSTORE_PASSWORD || '' }}
 
-  # Publishes the artifacts of build.yml named dist-*. A project whose build.yml uploads none publishes nothing.
+  # Publishes the artifacts of build.yml named dist-*, which must hold both clipferry.exe and clipferry.apk.
   release:
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     needs: build
@@ -54,16 +54,16 @@ jobs:
         run: |
           mkdir --parents "$RUNNER_TEMP/dist"
           cd "$RUNNER_TEMP/dist"
-          if [[ -z "$(ls)" ]]; then
-            echo "::notice::build.yml uploaded no dist-* artifacts, so there is nothing to publish."
-            exit 0
-          fi
           v=$(cd "$GITHUB_WORKSPACE" && python3 .github/scripts/project_version.py)
           draft=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null) || draft=none
           case "$draft" in
             false) echo "::notice::v$v is already released; nothing to do."; exit 0 ;;
             true) echo "::error::v$v is still a draft, left by a run that failed while publishing. Delete the draft and re-run this job."; exit 1 ;;
           esac
+          # download-artifact does not fail when fewer artifacts match than were built, as after some have expired.
+          for f in clipferry.exe clipferry.apk; do
+            [[ -f "$f" ]] || { echo "::error::$f is missing, so v$v is not published. Its artifact may have expired; re-run all jobs, not only the failed ones."; exit 1; }
+          done
           # What the build reported, not whether the secrets are set now: a re-run of this job alone publishes the APK built before.
           if [[ "$SIGNING" != release ]]; then
             echo "::error::v$v is not published, because the APK is signed with ${SIGNING:-an unknown key}. Set both CLIPFERRY_KEYSTORE_BASE64 and CLIPFERRY_KEYSTORE_PASSWORD in the repository secrets, then re-run all jobs, not only the failed ones."
@@ -71,10 +71,14 @@ jobs:
           fi
           # gh release create reuses an existing tag and ignores --target, so a stray tag on another commit
           # would publish the build of this commit under that tag.
-          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/v$v" --jq .sha 2> /dev/null) || tag_sha=
-          if [[ -n "$tag_sha" && "$tag_sha" != "$GITHUB_SHA" ]]; then
-            echo "::error::Tag v$v already points to $tag_sha, not $GITHUB_SHA. Delete the tag or bump the version."
-            exit 1
+          # A missing tag gives an empty list, not an error, so a failed lookup stops here instead of passing for a missing tag.
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$v" --jq ".[].ref | select(. == \"refs/tags/v$v\")")
+          if [[ -n "$tag" ]]; then
+            tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$v" --jq .sha)
+            if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag v$v already points to $tag_sha, not $GITHUB_SHA. Delete the tag or bump the version."
+              exit 1
+            fi
           fi
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt

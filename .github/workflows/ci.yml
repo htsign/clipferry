@@ -130,7 +130,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # The same conditions as in the release job of push.yml.
+          # Nothing to preview when the version is already released, or without dist-* artifacts, in which case the release job of push.yml fails.
           dist=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
             --jq '[.artifacts[] | select(.name | startswith("dist-"))] | length')
           v=$(python3 .github/scripts/project_version.py)
