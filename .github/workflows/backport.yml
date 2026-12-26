@@ -214,9 +214,10 @@ jobs:
           else
             title="Backport $MAIN into develop (push refused; backport by hand)"
           fi
-          # A rerun finds the pull request it opened before; its title follows the result of this run.
+          # A rerun finds the pull request it opened before, unless its base was changed: merging that one would bring develop
+          # elsewhere, so a new one is opened. The title follows the result of this run.
           created=false
-          found=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" --raw-field head="$GITHUB_REPOSITORY_OWNER:$branch" --raw-field state=open --jq '.[0] // empty | [.number, .title] | @tsv')
+          found=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" --raw-field head="$GITHUB_REPOSITORY_OWNER:$branch" --raw-field base=develop --raw-field state=open --jq '.[0] // empty | [.number, .title] | @tsv')
           if [[ -z "$found" ]]; then
             pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls" --raw-field head="$branch" --raw-field base=develop --raw-field title="$title" --raw-field body='' --jq .number)
             created=true
@@ -339,13 +340,20 @@ jobs:
       DEVELOP_SHA: ${{ needs.prepare.outputs.develop_sha }}
       SUPERSEDE: ${{ needs.prepare.outputs.supersede }}
     steps:
-      - name: Check that develop has not moved
+      - name: Check that develop has not moved and is still the base
         run: |
           # GitHub merges the head into develop as it is now, so after a push to develop the result would be a combination
           # that no build has seen. (A push in the moments between this check and the merge cannot be excluded.)
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/develop" --jq .object.sha)
           if [[ "$current" != "$DEVELOP_SHA" ]]; then
             echo "::error::develop moved from $DEVELOP_SHA to $current while the backport was built, so it was not merged. Run Backport again on $MAIN with workflow_dispatch."
+            exit 1
+          fi
+          # The base of the pull request can be changed after prepare (a re-run of failed jobs reuses its outputs). Merged
+          # into another branch such as main, it would bring the unreleased develop there.
+          base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref)
+          if [[ "$base" != develop ]]; then
+            echo "::error::Pull request #$PR now targets $base, not develop, so it was not merged. Set its base back to develop and re-run the failed jobs, or close it and run Backport again on $MAIN with workflow_dispatch."
             exit 1
           fi
 
