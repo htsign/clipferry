@@ -1,8 +1,10 @@
-//! 設定ファイル。exe と同じフォルダーに置き、書き込めない場所なら %APPDATA% を使う。
+//! 設定ファイル。端末（マシン名とユーザー名の組）ごとのフォルダー `data/<端末名>` に、履歴や受信ファイルと一緒に置く
+//! `data` は exe と同じフォルダーに作り、書き込めない場所なら %APPDATA%\clipferry に作る
 
 use crate::platform;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use clipferry_core::clip::sanitize_path;
 use clipferry_core::crypto::random;
 use clipferry_core::{Id, Settings};
 use serde::{Deserialize, Serialize};
@@ -110,7 +112,30 @@ pub struct Config {
 impl Config {
     /// 読み込めなかった項目があれば、2 つ目に理由が入る
     pub fn load() -> (Self, Option<String>) {
-        let dir = choose_dir();
+        let bases = match std::env::var_os("CLIPFERRY_HOME") {
+            Some(d) => vec![d.into()],
+            None => {
+                let exe = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf));
+                let fallback =
+                    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("clipferry"));
+                let found: Vec<PathBuf> = exe.into_iter().chain(fallback).collect();
+                if found.is_empty() {
+                    vec![".".into()]
+                } else {
+                    found
+                }
+            }
+        };
+        let device = device_folder(&platform::computer_name(), &platform::user_name());
+        Self::load_from(&bases, &device)
+    }
+
+    /// `bases` のうち書き込める最初の候補の `data/<device>` から読み込む
+    /// どれにも書き込めなければ最後の候補を使う。`bases` は空でないこと
+    fn load_from(bases: &[PathBuf], device: &str) -> (Self, Option<String>) {
+        let dir = choose_dir(bases, device);
         let path = dir.join("clipferry.json");
         let mut warn = None;
         let file = match std::fs::read(&path) {
@@ -149,7 +174,7 @@ impl Config {
             dir,
         };
         if secret.is_some() && c.secret.is_none() {
-            // 別の PC へフォルダーごと移した場合。同じ端末 ID が 2 台になるのも防ぐ
+            // マシン名とユーザー名が同じ別の PC や、再インストールした PC が開いた場合。同じ端末 ID が 2 台になるのも防ぐ
             c.settings.device_id = Id::random();
             c.settings.device_name = String::new();
             c.settings.relay_seq = -1;
@@ -168,8 +193,9 @@ impl Config {
         (c, warn)
     }
 
+    /// 端末ごとのフォルダー。設定・履歴・受信ファイルを置く
     pub fn data_dir(&self) -> PathBuf {
-        self.dir.join("data")
+        self.dir.clone()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -197,31 +223,157 @@ impl Config {
     }
 }
 
-fn choose_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CLIPFERRY_HOME") {
-        return d.into();
-    }
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
-    let fallback = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("clipferry"));
-    match (exe, fallback) {
-        (Some(d), Some(f)) => {
-            if writable(&d) {
-                d
-            } else {
-                f
-            }
+fn choose_dir(bases: &[PathBuf], device: &str) -> PathBuf {
+    let (last, rest) = bases.split_last().expect("保存先の候補がある");
+    let folder = |base: &PathBuf| base.join("data").join(device);
+    for base in rest {
+        let dir = folder(base);
+        if writable(&dir) {
+            return dir;
         }
-        (Some(d), None) => d,
-        (None, Some(f)) => f,
-        (None, None) => PathBuf::from("."),
     }
+    folder(last)
 }
 
+/// `dir` が無ければ作る
 fn writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
     let probe = dir.join(format!(".clipferry-{}", std::process::id()));
     let ok = std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(&probe);
     ok
+}
+
+fn device_folder(machine: &str, user: &str) -> String {
+    let name = format!("{machine}-{user}").replace(['/', '\\'], "_");
+    sanitize_path(&name).to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clipferry_core::history::History;
+    use std::collections::BTreeMap;
+
+    fn put(path: PathBuf, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// `base` の下の全ファイル（相対パス → 中身）
+    fn snapshot(base: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut dirs = vec![base.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    let body = std::fs::read(&path).unwrap();
+                    files.insert(path.strip_prefix(base).unwrap().to_path_buf(), body);
+                }
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn 端末フォルダー名はマシン名とユーザー名をファイル名に使える形で繋ぐ() {
+        for (case, machine, user, want) in [
+            ("使える文字だけ", "PC-A", "taro", "PC-A-taro"),
+            ("フォルダーの区切り", "a/b", r"c\d", "a_b-c_d"),
+            ("末尾の空白とピリオド", "PC-A", "taro. .", "PC-A-taro"),
+        ] {
+            assert_eq!(device_folder(machine, user), want, "{case}");
+        }
+    }
+
+    #[test]
+    fn 同じフォルダーを使っても自分の端末フォルダーの外のファイルには触れない() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path();
+        let other = tempfile::tempdir().unwrap();
+        let next = other.path().join("次の候補");
+        let bases = [base.to_path_buf(), next.clone()];
+        let id = Id::random();
+        let put_data = |dir: &Path| {
+            put(dir.join("history/index.bin"), "索引");
+            put(dir.join(format!("history/{id}.bin")), "履歴");
+            put(dir.join(format!("received/{id}/a.txt")), "受信");
+        };
+        put(base.join("clipferry.json"), "更新前の版の設定");
+        put_data(&base.join("data"));
+        let old = snapshot(base);
+
+        let (a, _) = Config::load_from(&bases, "PC-A-taro");
+        a.save().unwrap();
+
+        let a_dir = Path::new("data/PC-A-taro");
+        assert_eq!(a.data_dir(), base.join(a_dir));
+        let mut after_a = snapshot(base);
+        assert!(after_a.remove(&a_dir.join("clipferry.json")).is_some());
+        assert_eq!(after_a, old, "端末 A が書くのは自分の設定だけ");
+
+        put_data(&a.data_dir());
+        let before_b = snapshot(base);
+
+        let (b, _) = Config::load_from(&bases, "PC-B-taro");
+        b.save().unwrap();
+        for key in [Some(&b.history_key), None] {
+            History::open(&b.data_dir(), 5, key).close();
+        }
+
+        let b_dir = Path::new("data/PC-B-taro");
+        assert_eq!(b.data_dir(), base.join(b_dir));
+        let mut after_b = snapshot(base);
+        assert!(after_b.remove(&b_dir.join("clipferry.json")).is_some());
+        assert_eq!(after_b, before_b, "端末 B が書くのは自分の設定だけ");
+        assert!(!next.exists(), "使わない候補には何も作らない");
+    }
+
+    #[test]
+    fn 同じフォルダーを使っても端末_id_とキーは端末ごとに保たれる() {
+        let d = tempfile::tempdir().unwrap();
+        let bases = [d.path().to_path_buf()];
+        let old = File::default();
+        put(
+            d.path().join("clipferry.json"),
+            &serde_json::to_string(&old).unwrap(),
+        );
+
+        let (mut a, _) = Config::load_from(&bases, "PC-A-taro");
+        a.secret = Some([1; 32]);
+        a.save().unwrap();
+        let (mut b, _) = Config::load_from(&bases, "PC-B-taro");
+        let b_first_secret = b.secret;
+        b.secret = Some([2; 32]);
+        b.save().unwrap();
+        let (again, _) = Config::load_from(&bases, "PC-A-taro");
+
+        assert_ne!(a.settings.device_id, old.settings.device_id);
+        assert_ne!(b.settings.device_id, old.settings.device_id);
+        assert_ne!(b.settings.device_id, a.settings.device_id);
+        assert_eq!(b_first_secret, None, "端末 A のキーを引き継がない");
+        assert_eq!(again.settings.device_id, a.settings.device_id);
+        assert_eq!(again.secret, Some([1; 32]));
+        assert_eq!(again.history_key, a.history_key);
+    }
+
+    #[test]
+    fn 先頭の候補に書き込めなければ次の候補に保存する() {
+        let d = tempfile::tempdir().unwrap();
+        let blocked = d.path().join("先頭の候補");
+        put(blocked.join("data"), "");
+        let next = d.path().join("次の候補");
+
+        let (c, _) = Config::load_from(&[blocked, next.clone()], "PC-A-taro");
+        c.save().expect("次の候補に保存できる");
+
+        let dir = next.join("data/PC-A-taro");
+        assert_eq!(c.data_dir(), dir);
+        assert!(dir.join("clipferry.json").is_file());
+    }
 }

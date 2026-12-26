@@ -11,6 +11,9 @@ pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> {
 pub fn computer_name() -> String {
     "TEST-PC".into()
 }
+pub fn user_name() -> String {
+    "test-user".into()
+}
 pub fn notify(_title: &str, _text: &str) {}
 pub fn set_tooltip(_peers: usize) {}
 pub fn set_clipboard(_c: SetClip) {}

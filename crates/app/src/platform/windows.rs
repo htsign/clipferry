@@ -130,6 +130,10 @@ pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into())
 }
 
+pub fn user_name() -> String {
+    std::env::var("USERNAME").unwrap_or_else(|_| "User".into())
+}
+
 // ---- 自動起動（HKCU\...\Run） --------------------------------------------
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
