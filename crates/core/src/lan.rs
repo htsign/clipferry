@@ -62,7 +62,9 @@ pub async fn run(inner: Arc<Inner>, keys: Arc<Keys>) {
     inner.changed();
 
     let accept = async {
-        let Ok(l) = listener else { return std::future::pending().await };
+        let Ok(l) = listener else {
+            return std::future::pending().await;
+        };
         let slots = Arc::new(Semaphore::new(16));
         loop {
             let Ok((sock, addr)) = l.accept().await else {
@@ -70,7 +72,9 @@ pub async fn run(inner: Arc<Inner>, keys: Arc<Keys>) {
                 continue;
             };
             // 認証前の接続を溜めすぎない
-            let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
+            let Ok(permit) = slots.clone().try_acquire_owned() else {
+                continue;
+            };
             lan.clone().spawn_session(sock, addr, None, Some(permit));
         }
     };
@@ -121,8 +125,10 @@ impl Drop for StopSessions {
 
 /// ブロードキャスト先。仮想アダプターが複数あっても届くよう、アダプターごとに送る
 fn broadcast_targets() -> Vec<Ipv4Addr> {
-    let mut v: Vec<Ipv4Addr> =
-        local_nets().into_iter().map(|(ip, mask)| Ipv4Addr::from(u32::from(ip) | !u32::from(mask))).collect();
+    let mut v: Vec<Ipv4Addr> = local_nets()
+        .into_iter()
+        .map(|(ip, mask)| Ipv4Addr::from(u32::from(ip) | !u32::from(mask)))
+        .collect();
     v.sort();
     v.dedup();
     v
@@ -143,7 +149,8 @@ pub fn local_nets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
 }
 
 fn same_net(nets: &[(Ipv4Addr, Ipv4Addr)], ip: Ipv4Addr) -> bool {
-    nets.iter().any(|(a, m)| *a != ip && (u32::from(*a) ^ u32::from(ip)) & u32::from(*m) == 0)
+    nets.iter()
+        .any(|(a, m)| *a != ip && (u32::from(*a) ^ u32::from(ip)) & u32::from(*m) == 0)
 }
 
 impl Lan {
@@ -157,8 +164,17 @@ impl Lan {
                 .filter(|p| !hub.lan.contains_key(p))
                 .filter_map(|p| hub.names.get(p))
                 .map(|h| {
-                    let near = |a: &SocketAddr| matches!(a.ip(), IpAddr::V4(ip) if same_net(&nets, ip));
-                    (h.id, h.lan.iter().filter_map(|a| a.parse().ok()).filter(near).take(8).collect())
+                    let near =
+                        |a: &SocketAddr| matches!(a.ip(), IpAddr::V4(ip) if same_net(&nets, ip));
+                    (
+                        h.id,
+                        h.lan
+                            .iter()
+                            .filter_map(|a| a.parse().ok())
+                            .filter(near)
+                            .take(8)
+                            .collect(),
+                    )
                 })
                 .collect()
         };
@@ -189,7 +205,12 @@ impl Lan {
                     }
                 }
                 if burst > 0 || last.is_none_or(|t| t.elapsed() >= ANNOUNCE) {
-                    let p = Discovery { reply: false, id: me, port }.encode(&self.keys);
+                    let p = Discovery {
+                        reply: false,
+                        id: me,
+                        port,
+                    }
+                    .encode(&self.keys);
                     for b in &nets {
                         let _ = udp.send_to(&p, (*b, port)).await;
                     }
@@ -210,12 +231,19 @@ impl Lan {
                         continue;
                     }
                 };
-                let Some(d) = Discovery::decode(&buf[..n], &self.keys) else { continue };
+                let Some(d) = Discovery::decode(&buf[..n], &self.keys) else {
+                    continue;
+                };
                 if d.id == me {
                     continue;
                 }
                 if !d.reply {
-                    let r = Discovery { reply: true, id: me, port }.encode(&self.keys);
+                    let r = Discovery {
+                        reply: true,
+                        id: me,
+                        port,
+                    }
+                    .encode(&self.keys);
                     let _ = udp.send_to(&r, from).await;
                 }
                 if d.port != 0 {
@@ -247,7 +275,9 @@ impl Lan {
         crate::engine::lock(&self.sessions).spawn(async move {
             let mut found = None;
             for addr in addrs {
-                if let Ok(Ok(sock)) = timeout(Duration::from_secs(4), TcpStream::connect(addr)).await {
+                if let Ok(Ok(sock)) =
+                    timeout(Duration::from_secs(4), TcpStream::connect(addr)).await
+                {
                     found = Some((sock, addr));
                     break;
                 }
@@ -262,16 +292,24 @@ impl Lan {
 
     async fn dial_manual(self: Arc<Self>, peer: &str) {
         let peer = peer.trim();
-        let target = if peer.rsplit_once(':').is_some_and(|(h, p)| !h.contains(':') && p.parse::<u16>().is_ok()) {
+        let target = if peer
+            .rsplit_once(':')
+            .is_some_and(|(h, p)| !h.contains(':') && p.parse::<u16>().is_ok())
+        {
             peer.to_owned()
         } else {
             format!("{peer}:{DEFAULT_PORT}")
         };
-        let Ok(Ok(addrs)) = timeout(HANDSHAKE, tokio::net::lookup_host(target)).await else { return };
-        let Some(addr) = addrs.into_iter().find(SocketAddr::is_ipv4) else { return };
-        if self.inner.hub().lan.values().any(|c| c.addr.split(':').next() == Some(&addr.ip().to_string())
-            && (c.addr == addr.to_string() || !addr.ip().is_loopback()))
-        {
+        let Ok(Ok(addrs)) = timeout(HANDSHAKE, tokio::net::lookup_host(target)).await else {
+            return;
+        };
+        let Some(addr) = addrs.into_iter().find(SocketAddr::is_ipv4) else {
+            return;
+        };
+        if self.inner.hub().lan.values().any(|c| {
+            c.addr.split(':').next() == Some(&addr.ip().to_string())
+                && (c.addr == addr.to_string() || !addr.ip().is_loopback())
+        }) {
             return;
         }
         if let Ok(Ok(sock)) = timeout(Duration::from_secs(5), TcpStream::connect(addr)).await {
@@ -282,7 +320,10 @@ impl Lan {
 
     /// `dialer` があれば自分から接続したもの
     fn spawn_session(
-        self: Arc<Self>, sock: TcpStream, addr: SocketAddr, dialer: Option<Id>,
+        self: Arc<Self>,
+        sock: TcpStream,
+        addr: SocketAddr,
+        dialer: Option<Id>,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) {
         let me = self.clone();
@@ -295,15 +336,28 @@ impl Lan {
     }
 
     async fn session(
-        &self, mut sock: TcpStream, addr: SocketAddr, dialer: Option<Id>,
+        &self,
+        mut sock: TcpStream,
+        addr: SocketAddr,
+        dialer: Option<Id>,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> io::Result<()> {
         let _ = sock.set_nodelay(true);
         let me = self.inner.device_id();
-        let (rkey, wkey) = timeout(HANDSHAKE, handshake(&mut sock, &self.keys, dialer.is_some())).await??;
+        let (rkey, wkey) = timeout(
+            HANDSHAKE,
+            handshake(&mut sock, &self.keys, dialer.is_some()),
+        )
+        .await??;
         let (r, w) = sock.into_split();
-        let mut r = FrameReader { r, s: Stream::new(&rkey) };
-        let mut w = FrameWriter { w, s: Stream::new(&wkey) };
+        let mut r = FrameReader {
+            r,
+            s: Stream::new(&rkey),
+        };
+        let mut w = FrameWriter {
+            w,
+            s: Stream::new(&wkey),
+        };
         w.send(&Message::Hello(self.inner.hello()).encode()).await?;
         let hello = match Message::decode(&timeout(HANDSHAKE, r.read()).await??) {
             Some(Message::Hello(h)) if h.id != me => h,
@@ -316,7 +370,12 @@ impl Lan {
         let (tx, rx) = mpsc::unbounded_channel();
         let writer = tokio::spawn(write_loop(self.inner.clone(), w, rx, peer));
         let abort = writer.abort_handle();
-        let _guard = SessionGuard { inner: self.inner.clone(), peer, serial, writer: abort.clone() };
+        let _guard = SessionGuard {
+            inner: self.inner.clone(),
+            peer,
+            serial,
+            writer: abort.clone(),
+        };
         {
             let mut hub = self.inner.hub();
             let dialer = dialer.map_or(peer, |_| me);
@@ -329,13 +388,26 @@ impl Lan {
                 old.abort.abort();
             }
             if let Some(clip) = self.inner.catchup_clip() {
-                let _ = tx.send(Out::Clip { clip, exclude: vec![], store: false, catchup: true });
+                let _ = tx.send(Out::Clip {
+                    clip,
+                    exclude: vec![],
+                    store: false,
+                    catchup: true,
+                });
             }
             hub.names.insert(peer, hello.clone());
-            hub.lan.insert(peer, LanConn {
-                serial, tx: tx.clone(), hello, addr: addr.to_string(), dialer,
-                since: Instant::now(), abort,
-            });
+            hub.lan.insert(
+                peer,
+                LanConn {
+                    serial,
+                    tx: tx.clone(),
+                    hello,
+                    addr: addr.to_string(),
+                    dialer,
+                    since: Instant::now(),
+                    abort,
+                },
+            );
         }
         crate::engine::lock(&self.first_heard).remove(&peer);
         self.inner.changed();
@@ -377,7 +449,11 @@ impl Drop for SessionGuard {
         self.writer.abort();
         {
             let mut hub = self.inner.hub();
-            if hub.lan.get(&self.peer).is_some_and(|c| c.serial == self.serial) {
+            if hub
+                .lan
+                .get(&self.peer)
+                .is_some_and(|c| c.serial == self.serial)
+            {
                 hub.lan.remove(&self.peer);
             }
         }
@@ -385,7 +461,12 @@ impl Drop for SessionGuard {
     }
 }
 
-async fn write_loop(inner: Arc<Inner>, mut w: FrameWriter, mut rx: mpsc::UnboundedReceiver<Out>, peer: Id) {
+async fn write_loop(
+    inner: Arc<Inner>,
+    mut w: FrameWriter,
+    mut rx: mpsc::UnboundedReceiver<Out>,
+    peer: Id,
+) {
     let mut ping = interval(PING);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     ping.reset();
@@ -414,7 +495,11 @@ async fn write_loop(inner: Arc<Inner>, mut w: FrameWriter, mut rx: mpsc::Unbound
 }
 
 /// (読み取り鍵, 書き込み鍵)
-async fn handshake(sock: &mut TcpStream, keys: &Keys, client: bool) -> io::Result<([u8; 32], [u8; 32])> {
+async fn handshake(
+    sock: &mut TcpStream,
+    keys: &Keys,
+    client: bool,
+) -> io::Result<([u8; 32], [u8; 32])> {
     let mine: [u8; 32] = random();
     let mut hello = [0u8; 36];
     hello[..4].copy_from_slice(b"CFL1");

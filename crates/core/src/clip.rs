@@ -79,7 +79,11 @@ impl Header {
             Kind::Files => {
                 !self.items.is_empty()
                     && self.items.len() <= MAX_ITEMS
-                    && self.items.iter().try_fold(0u64, |a, i| a.checked_add(i.size)) == Some(self.size)
+                    && self
+                        .items
+                        .iter()
+                        .try_fold(0u64, |a, i| a.checked_add(i.size))
+                        == Some(self.size)
             }
         }
     }
@@ -150,9 +154,11 @@ pub enum Content {
     Files(Vec<PathBuf>),
 }
 
+type Parts = (Kind, Vec<Item>, Payload, u64);
+
 impl Content {
     /// フォルダーは中のファイルへ展開する。空なら None
-    pub fn into_parts(self) -> std::io::Result<Option<(Kind, Vec<Item>, Payload, u64)>> {
+    pub fn into_parts(self) -> std::io::Result<Option<Parts>> {
         Ok(match self {
             Content::Text(t) if t.is_empty() => None,
             Content::Text(t) => {
@@ -163,8 +169,16 @@ impl Content {
             Content::Image { data, .. } if data.is_empty() => None,
             Content::Image { mime, data } => {
                 let n = data.len() as u64;
-                let ext = if mime == "image/jpeg" { "jpg" } else { mime.rsplit('/').next().unwrap_or("png") };
-                let item = Item { name: format!("image.{ext}"), mime, size: n };
+                let ext = if mime == "image/jpeg" {
+                    "jpg"
+                } else {
+                    mime.rsplit('/').next().unwrap_or("png")
+                };
+                let item = Item {
+                    name: format!("image.{ext}"),
+                    mime,
+                    size: n,
+                };
                 Some((Kind::Image, vec![item], Payload::Bytes(data.into()), n))
             }
             Content::Files(tops) => {
@@ -185,9 +199,16 @@ impl Content {
     }
 }
 
-fn expand(path: &Path, name: String, items: &mut Vec<Item>, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn expand(
+    path: &Path,
+    name: String,
+    items: &mut Vec<Item>,
+    files: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
     if items.len() > MAX_ITEMS {
-        return Err(std::io::Error::other(format!("ファイルが多すぎます（上限 {MAX_ITEMS} 個）")));
+        return Err(std::io::Error::other(format!(
+            "ファイルが多すぎます（上限 {MAX_ITEMS} 個）"
+        )));
     }
     // リンク先をたどると循環することがあるので、フォルダーへのリンクは送らない
     let link = std::fs::symlink_metadata(path)?.is_symlink();
@@ -199,10 +220,19 @@ fn expand(path: &Path, name: String, items: &mut Vec<Item>, files: &mut Vec<Path
         let mut children: Vec<_> = std::fs::read_dir(path)?.collect::<Result<_, _>>()?;
         children.sort_by_key(|e| e.file_name());
         for c in children {
-            expand(&c.path(), format!("{name}/{}", c.file_name().to_string_lossy()), items, files)?;
+            expand(
+                &c.path(),
+                format!("{name}/{}", c.file_name().to_string_lossy()),
+                items,
+                files,
+            )?;
         }
     } else if meta.is_file() {
-        items.push(Item { name, mime: String::new(), size: meta.len() });
+        items.push(Item {
+            name,
+            mime: String::new(),
+            size: meta.len(),
+        });
         files.push(path.to_path_buf());
     }
     Ok(())
@@ -215,19 +245,39 @@ pub fn sanitize_path(name: &str) -> PathBuf {
     for part in name.split(['/', '\\']) {
         let mut s: String = part
             .chars()
-            .map(|c| if c.is_control() || r#"<>:"|?*"#.contains(c) { '_' } else { c })
+            .map(|c| {
+                if c.is_control() || r#"<>:"|?*"#.contains(c) {
+                    '_'
+                } else {
+                    c
+                }
+            })
             .collect();
         s.truncate(s.trim_end_matches(['.', ' ']).len());
         let s = s.trim_start();
         if s.is_empty() {
             continue;
         }
-        let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-            || (stem.chars().count() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.chars().last().is_some_and(|c| c.is_ascii_digit() || "¹²³".contains(c)));
-        let s = if reserved { format!("_{s}") } else { s.to_owned() };
+        let stem = s
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
+        let reserved = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || (stem.chars().count() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_ascii_digit() || "¹²³".contains(c)));
+        let s = if reserved {
+            format!("_{s}")
+        } else {
+            s.to_owned()
+        };
         out.push(shorten(&s));
     }
     if out.as_os_str().is_empty() {
@@ -242,7 +292,10 @@ fn shorten(s: &str) -> String {
     if s.chars().count() <= MAX {
         return s.to_owned();
     }
-    let ext = s.rsplit_once('.').map(|(_, e)| e).filter(|e| e.chars().count() <= 16);
+    let ext = s
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .filter(|e| e.chars().count() <= 16);
     match ext {
         Some(e) => {
             let keep = MAX - e.chars().count() - 1;

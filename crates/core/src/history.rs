@@ -70,7 +70,10 @@ impl History {
     /// 同じ内容があれば古い方を消してから入れる。
     /// `newest` が false のとき（後から届いた分）は時刻順の位置に入れる
     pub fn add(&mut self, clip: Arc<Clip>, newest: bool, keep: Option<Id>) -> io::Result<()> {
-        let e = Entry { hash: clip.content_hash(), clip };
+        let e = Entry {
+            hash: clip.content_hash(),
+            clip,
+        };
         if let Some(i) = self.entries.iter().position(|x| x.hash == e.hash) {
             let old = self.entries.remove(i);
             self.erase(&old, keep);
@@ -79,7 +82,10 @@ impl History {
             0
         } else {
             let ts = e.clip.header.ts;
-            self.entries.iter().position(|x| x.clip.header.ts <= ts).unwrap_or(self.entries.len())
+            self.entries
+                .iter()
+                .position(|x| x.clip.header.ts <= ts)
+                .unwrap_or(self.entries.len())
         };
         let r = self.write_entry(&e);
         self.entries.insert(at, e);
@@ -149,7 +155,9 @@ impl History {
 
     /// 履歴から参照されていない受信ファイルを消す
     pub fn remove_orphans(&self, keep: Option<Id>) {
-        let Ok(rd) = std::fs::read_dir(&self.received) else { return };
+        let Ok(rd) = std::fs::read_dir(&self.received) else {
+            return;
+        };
         for d in rd.flatten() {
             let id = d.file_name().to_str().and_then(Id::parse);
             // 自分が作った名前（32 桁の ID）以外には触らない
@@ -172,7 +180,11 @@ impl History {
             Payload::Bytes(b) => (vec![], vec![], b),
             Payload::Files { files, tops } => (files.clone(), tops.clone(), &[]),
         };
-        let meta = serde_json::to_vec(&Meta { header: e.clip.header.clone(), files, tops })?;
+        let meta = serde_json::to_vec(&Meta {
+            header: e.clip.header.clone(),
+            files,
+            tops,
+        })?;
         let mut plain = Vec::with_capacity(4 + meta.len() + bytes.len());
         plain.extend_from_slice(&(meta.len() as u32).to_be_bytes());
         plain.extend_from_slice(&meta);
@@ -183,7 +195,10 @@ impl History {
     fn write_index(&self) -> io::Result<()> {
         let Some(s) = &self.store else { return Ok(()) };
         let ids: Vec<Id> = self.entries.iter().map(Entry::id).collect();
-        write_atomic(&self.dir.join("index.bin"), &s.seal(&serde_json::to_vec(&ids)?))
+        write_atomic(
+            &self.dir.join("index.bin"),
+            &s.seal(&serde_json::to_vec(&ids)?),
+        )
     }
 
     fn load(&mut self) {
@@ -201,16 +216,29 @@ impl History {
             let payload = if m.files.is_empty() {
                 Payload::Bytes(bytes.into())
             } else {
-                Payload::Files { files: m.files, tops: m.tops }
+                Payload::Files {
+                    files: m.files,
+                    tops: m.tops,
+                }
             };
-            let clip = Arc::new(Clip { header: m.header, payload });
-            Some(Entry { hash: clip.content_hash(), clip })
+            let clip = Arc::new(Clip {
+                header: m.header,
+                payload,
+            });
+            Some(Entry {
+                hash: clip.content_hash(),
+                clip,
+            })
         });
         self.entries = entries.take(self.limit).collect();
         // 索引にない残骸（書き込み途中の終了など）を消す
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
             for f in rd.flatten() {
-                let id = f.path().file_stem().and_then(|s| s.to_str()).and_then(Id::parse);
+                let id = f
+                    .path()
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(Id::parse);
                 if let Some(id) = id
                     && self.get(id).is_none()
                 {
@@ -242,14 +270,23 @@ mod tests {
     fn text(s: &str, ts: i64) -> Arc<Clip> {
         Arc::new(Clip {
             header: Header {
-                id: Id::random(), origin: Id::random(), origin_name: "t".into(), ts,
-                kind: Kind::Text, items: vec![], size: s.len() as u64, catchup: false,
+                id: Id::random(),
+                origin: Id::random(),
+                origin_name: "t".into(),
+                ts,
+                kind: Kind::Text,
+                items: vec![],
+                size: s.len() as u64,
+                catchup: false,
             },
             payload: Payload::Bytes(s.as_bytes().into()),
         })
     }
     fn texts(h: &History) -> Vec<String> {
-        h.entries().iter().map(|e| e.clip.text().unwrap().to_owned()).collect()
+        h.entries()
+            .iter()
+            .map(|e| e.clip.text().unwrap().to_owned())
+            .collect()
     }
 
     #[test]
@@ -264,7 +301,10 @@ mod tests {
         assert_eq!(texts(&h), ["a", "c", "late"]);
         h.set_limit(1, None).unwrap();
         assert_eq!(texts(&h), ["a"]);
-        assert!(!d.path().join("history").exists(), "メモリのみなら何も書かない");
+        assert!(
+            !d.path().join("history").exists(),
+            "メモリのみなら何も書かない"
+        );
     }
 
     #[test]
@@ -300,7 +340,10 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let f = dir.join(format!("{ts}.txt"));
             std::fs::write(&f, "x").unwrap();
-            c.payload = Payload::Files { files: vec![f.clone()], tops: vec![f] };
+            c.payload = Payload::Files {
+                files: vec![f.clone()],
+                tops: vec![f],
+            };
             (Arc::new(c), dir)
         };
         let (a, da) = mk(&h, 1);

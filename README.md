@@ -8,26 +8,42 @@ Windows と Android の間でクリップボードを共有するアプリ。テ
 - どちらの経路でも内容を端末側で暗号化する。中継は中身を読めない
 - 履歴は 1〜100 件（既定 20 件）。メモリだけに持つか、ディスクにも残すかを選べる
 
-## ビルド
+## ダウンロード
 
-どれもダブルクリックで動く。できたものは `dist` に入る。
+[Releases](https://github.com/htsign/clipferry/releases/latest) から、使う端末に合わせて選ぶ。
 
-| ファイル | 内容 | 必要なもの |
-|---|---|---|
-| `build-windows.bat` | `dist\clipferry.exe` | Rust 1.95 以降と Visual Studio の C++ ビルドツール |
-| `build-android.bat` | `dist\clipferry.apk` | Android SDK と JDK 17 以降（Android Studio に付属） |
-| `deploy-relay.bat` | WAN 用の中継を配置・更新 | Node.js と Cloudflare アカウント |
+- Windows: `clipferry.exe`。インストールは要らず、好きな場所に置いて起動する
+- Android: `clipferry.apk`
+
+自分でビルドした Android 版が入っていると、上書きできない。先にアンインストールする。
+設定と履歴は消えるので、ペアリングもやり直す。
 
 ## 使い始める
 
 1. PC で `clipferry.exe` を起動し、「キーを作る」を押す。
 2. 他の PC では「リンクをコピー」で得たリンクを貼り付けて「参加する」を押す。
    Android では「QR コードを読み取る」を使う。初回だけカメラの許可を求める。
-3. WAN も使うなら、先に `deploy-relay.bat` を実行し、表示された URL とアクセスキーを PC の「設定」→「WAN」に入れる。
-   その後に表示したリンクと QR コードには、URL とキーも入る。
+
+同じネットワークの中だけで使うなら、これで終わり。外からも使うなら、先に[中継を用意する](#外からも使う)と、
+リンクと QR コードに中継の設定も入り、他の端末では入力が要らない。
 
 初回の起動で Windows ファイアウォールの確認が出たら、「プライベート ネットワーク」を許可する。TCP と UDP の 47821 番を使う。
 許可しそびれたときは、「設定」→「LAN」の「Windows ファイアウォールで許可」を使う。
+
+## 外からも使う
+
+離れたネットワークの端末どうしは、自分の Cloudflare アカウントに置いた中継（Cloudflare Workers）を通して繋ぐ。
+[Node.js](https://nodejs.org) と Cloudflare アカウントを用意し、PC で次のとおりに行う。
+
+1. このリポジトリをダウンロードして展開し、中の `deploy-relay.cmd` をダブルクリックする。
+2. 初回はブラウザーが開くので、Cloudflare にログインして許可する。
+3. 最後に「中継の URL」と「アクセスキー」が表示される。
+   clipferry の「設定」→「WAN」で「中継を使って外からも繋ぐ」を有効にし、その 2 つを入れる。
+4. 他の端末では、この後に表示したリンクか QR コードで参加する。URL とアクセスキーも一緒に入る。
+
+アクセスキーは `relay\relay-key.txt` にも保存される。このファイルは人に渡さない。
+中継を新しい版に更新するときは、このファイルを新しくダウンロードした方の `relay` フォルダーに移してから、`deploy-relay.cmd` を実行する。
+移さないとアクセスキーが変わり、全ての端末で入れ直しになる。
 
 ## Windows 版
 
@@ -62,6 +78,15 @@ Android 10 以降、背面のアプリはクリップボードを読めない。
 - 「メモリにだけ保持する」でも、受信したファイルと Android の画像は、貼り付けに使うため一時的にディスクへ置く。終了時か次回の起動時に消す。
 - 中継に預けられるのは 256 KB 以下の内容だけ。大きいものは、相手が繋がっているときだけ届く。
 
+## 自分でビルドする
+
+ダブルクリックで動く。できたものは `dist` に入る。
+
+| ファイル | できるもの | 必要なもの |
+|---|---|---|
+| `build-windows.cmd` | `clipferry.exe` | Rust 1.95 以降、Visual Studio の C++ ビルドツール、ネット接続 |
+| `build-android.cmd` | `clipferry.apk` | Android SDK と JDK 17 以降（Android Studio に付属） |
+
 ## 構成
 
 ```
@@ -84,10 +109,6 @@ cargo test --workspace                 # 中継を使う分は CLIPFERRY_TEST_RE
 cd relay && npm test
 cd android && gradlew :protocol:test   # Rust 版と繋ぐ分は CLIPFERRY_PEER があるときだけ動く
 ```
-
-`.github/workflows/ci.yml` は、環境変数もそろえて全部を実行し、exe と APK を作る。
-APK の署名を固定するには、リポジトリの Secrets に `CLIPFERRY_KEYSTORE_BASE64` と `CLIPFERRY_KEYSTORE_PASSWORD`
-（別名は `clipferry`）を登録する。登録しないと毎回違う鍵になり、上書きインストールできない。
 
 ## ライセンス
 

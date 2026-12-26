@@ -60,7 +60,14 @@ impl FileSink {
             paths.push(dir.join(cand));
         }
         let sizes: Vec<u64> = h.items.iter().map(|i| i.size).collect();
-        let mut s = Self { dir, paths, left: sizes[0], sizes, current: 0, file: None };
+        let mut s = Self {
+            dir,
+            paths,
+            left: sizes[0],
+            sizes,
+            current: 0,
+            file: None,
+        };
         s.open()?;
         s.advance()?;
         Ok(s)
@@ -90,7 +97,10 @@ impl FileSink {
 
     fn write(&mut self, mut data: &[u8]) -> io::Result<()> {
         while !data.is_empty() {
-            let f = self.file.as_mut().ok_or_else(|| io::Error::other("宣言より多いデータ"))?;
+            let f = self
+                .file
+                .as_mut()
+                .ok_or_else(|| io::Error::other("宣言より多いデータ"))?;
             let n = (self.left.min(data.len() as u64)) as usize;
             f.write_all(&data[..n])?;
             self.left -= n as u64;
@@ -103,7 +113,10 @@ impl FileSink {
     fn finish(&self) -> Payload {
         let mut tops: Vec<PathBuf> = Vec::new();
         for p in &self.paths {
-            let first = p.strip_prefix(&self.dir).ok().and_then(|r| r.components().next());
+            let first = p
+                .strip_prefix(&self.dir)
+                .ok()
+                .and_then(|r| r.components().next());
             if let Some(c) = first {
                 let t = self.dir.join(c);
                 if !tops.contains(&t) {
@@ -111,13 +124,20 @@ impl FileSink {
                 }
             }
         }
-        Payload::Files { files: self.paths.clone(), tops }
+        Payload::Files {
+            files: self.paths.clone(),
+            tops,
+        }
     }
 }
 
 impl Assembler {
     pub fn new(inner: Arc<Inner>, via: Via) -> Self {
-        Self { inner, via, incoming: HashMap::new() }
+        Self {
+            inner,
+            via,
+            incoming: HashMap::new(),
+        }
     }
 
     /// `late` は中継に預けられていた分
@@ -169,13 +189,24 @@ impl Assembler {
         };
         let id = h.id;
         self.inner.progress(&h, self.via, false, 0);
-        self.incoming.insert(id, Incoming { header: h, late, next: 0, got: 0, sink });
+        self.incoming.insert(
+            id,
+            Incoming {
+                header: h,
+                late,
+                next: 0,
+                got: 0,
+                sink,
+            },
+        );
         self.finish_if_done(id);
         true
     }
 
     fn chunk(&mut self, id: Id, index: u32, data: &[u8]) {
-        let Some(inc) = self.incoming.get_mut(&id) else { return };
+        let Some(inc) = self.incoming.get_mut(&id) else {
+            return;
+        };
         let ok = index == inc.next && inc.got + data.len() as u64 <= inc.header.size;
         let r = if !ok {
             Err(io::Error::other("データの順序または大きさが合いません"))

@@ -24,7 +24,11 @@ pub enum Message {
     Hello(Hello),
     Clip(Header, Vec<u8>),
     Begin(Header),
-    Chunk { id: Id, index: u32, data: Vec<u8> },
+    Chunk {
+        id: Id,
+        index: u32,
+        data: Vec<u8>,
+    },
     Abort(Id),
     Ping,
     Pong,
@@ -64,7 +68,11 @@ impl Message {
             4 => {
                 let (id, b) = b.split_first_chunk::<16>()?;
                 let (idx, data) = b.split_first_chunk::<4>()?;
-                Message::Chunk { id: Id(*id), index: u32::from_be_bytes(*idx), data: data.to_vec() }
+                Message::Chunk {
+                    id: Id(*id),
+                    index: u32::from_be_bytes(*idx),
+                    data: data.to_vec(),
+                }
             }
             5 => Message::Abort(Id(b.try_into().ok()?)),
             6 => Message::Ping,

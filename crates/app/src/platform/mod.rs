@@ -16,7 +16,10 @@ pub enum SetClip {
     /// 履歴やクラウドに残らないようにして入れる（ペアリングリンク用）
     Secret(String),
     Files(Vec<PathBuf>),
-    Image { png: Vec<u8>, dib: Vec<u8> },
+    Image {
+        png: Vec<u8>,
+        dib: Vec<u8>,
+    },
 }
 
 #[cfg(windows)]

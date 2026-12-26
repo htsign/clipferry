@@ -22,10 +22,11 @@ pub fn random<const N: usize>() -> [u8; N] {
 
 pub fn hex(b: &[u8]) -> String {
     use std::fmt::Write;
-    b.iter().fold(String::with_capacity(b.len() * 2), |mut s, x| {
-        let _ = write!(s, "{x:02x}");
-        s
-    })
+    b.iter()
+        .fold(String::with_capacity(b.len() * 2), |mut s, x| {
+            let _ = write!(s, "{x:02x}");
+            s
+        })
 }
 
 pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
@@ -105,7 +106,10 @@ pub struct Sealer {
 
 impl Sealer {
     pub fn new(key: &[u8; 32], aad: impl Into<Vec<u8>>) -> Self {
-        Self { cipher: Aes256Gcm::new_from_slice(key).expect("鍵長は 32"), aad: aad.into() }
+        Self {
+            cipher: Aes256Gcm::new_from_slice(key).expect("鍵長は 32"),
+            aad: aad.into(),
+        }
     }
 
     pub fn relay(keys: &Keys) -> Self {
@@ -119,7 +123,13 @@ impl Sealer {
     pub fn seal_with(&self, nonce: [u8; 12], plain: &[u8]) -> Vec<u8> {
         let ct = self
             .cipher
-            .encrypt(&Nonce::from(nonce), Payload { msg: plain, aad: &self.aad })
+            .encrypt(
+                &Nonce::from(nonce),
+                Payload {
+                    msg: plain,
+                    aad: &self.aad,
+                },
+            )
             .expect("AES-GCM の暗号化に失敗");
         [nonce.as_slice(), &ct].concat()
     }
@@ -128,7 +138,13 @@ impl Sealer {
         let (nonce, ct) = sealed.split_at_checked(12).ok_or(CryptoError)?;
         let nonce: [u8; 12] = nonce.try_into().map_err(|_| CryptoError)?;
         self.cipher
-            .decrypt(&Nonce::from(nonce), Payload { msg: ct, aad: &self.aad })
+            .decrypt(
+                &Nonce::from(nonce),
+                Payload {
+                    msg: ct,
+                    aad: &self.aad,
+                },
+            )
             .map_err(|_| CryptoError)
     }
 }
@@ -141,7 +157,10 @@ pub struct Stream {
 
 impl Stream {
     pub fn new(key: &[u8; 32]) -> Self {
-        Self { cipher: Aes256Gcm::new_from_slice(key).expect("鍵長は 32"), counter: 0 }
+        Self {
+            cipher: Aes256Gcm::new_from_slice(key).expect("鍵長は 32"),
+            counter: 0,
+        }
     }
 
     fn nonce(&mut self) -> Nonce<aes_gcm::aead::consts::U12> {
@@ -153,7 +172,9 @@ impl Stream {
 
     pub fn seal(&mut self, plain: &[u8]) -> Vec<u8> {
         let n = self.nonce();
-        self.cipher.encrypt(&n, plain).expect("AES-GCM の暗号化に失敗")
+        self.cipher
+            .encrypt(&n, plain)
+            .expect("AES-GCM の暗号化に失敗")
     }
 
     pub fn open(&mut self, ct: &[u8]) -> Result<Vec<u8>, CryptoError> {
