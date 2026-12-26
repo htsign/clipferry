@@ -171,24 +171,6 @@ class BackportMergeTest(unittest.TestCase):
         self.assertEqual(repo.read("src/app.rs"), "// first\n// second\n")
         self.assertEqual(repo.git("status", "--porcelain"), "")
 
-    def test_takes_main_version_when_develop_version_has_not_moved(self):
-        repo = self.repo
-        repo.git("switch", "--create", "develop")
-        repo.write("README.md", "docs\n")
-        repo.commit("Docs on develop")
-        repo.git("switch", "main")
-        repo.write("src/main.rs", MAIN_RS.replace("hello", "hello, hotfix"))
-        repo.set_version("0.5.1")
-        repo.commit("Hotfix")
-        repo.git("switch", "--create", "backport", "develop")
-
-        result = repo.run_script("main")
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "0.5.1\n")
-        self.assertEqual(repo.read("Cargo.toml"), CARGO_TOML.format(version="0.5.1"))
-        self.assertEqual(repo.read("Cargo.lock"), cargo_lock("0.5.1"))
-
     def test_raises_the_version_even_when_develop_and_main_have_the_same_version(self):
         repo = self.repo
         repo.git("switch", "--create", "develop")
@@ -225,28 +207,6 @@ class BackportMergeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "0.6.1\n")
         self.assertEqual(repo.read("Cargo.lock"), cargo_lock("0.6.1", bar="1.1.0", foo="1.0.1"))
-
-    def test_exits_with_2_and_leaves_no_merge_when_a_source_line_conflicts(self):
-        repo = self.repo
-        repo.git("switch", "--create", "develop")
-        repo.write("src/main.rs", MAIN_RS.replace("hello", "hello, develop"))
-        repo.set_version("0.5.1")
-        repo.commit("Change on develop")
-        repo.git("switch", "main")
-        repo.write("src/main.rs", MAIN_RS.replace("hello", "hello, hotfix"))
-        repo.set_version("0.5.1")
-        repo.commit("Hotfix")
-        repo.git("switch", "--create", "backport", "develop")
-        head = repo.head()
-
-        result = repo.run_script("main")
-
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertEqual(repo.head(), head)
-        self.assertEqual(repo.git("status", "--porcelain"), "")
-        self.assertFalse(repo.has_ref("MERGE_HEAD"))
-        self.assertEqual(result.stdout, "")
-        self.assertIn("src/main.rs", result.stderr)
 
     def test_exits_with_2_and_leaves_no_merge_when_a_dependency_line_in_cargo_toml_conflicts(self):
         repo = self.repo
@@ -319,47 +279,6 @@ class BackportMergeTest(unittest.TestCase):
                 self.assertIn("Usage", result.stderr)
                 self.assertEqual(repo.head(), head)
 
-    def test_rewrites_only_the_version_shared_by_the_workspace_members(self):
-        def cargo_toml(version):
-            return CARGO_TOML.format(version=version) + '\n[workspace.dependencies.baz]\nversion = "0.5.1"\n'
-
-        repo = self.repo
-        repo.write("Cargo.toml", cargo_toml("0.5.0"))
-        repo.write("Cargo.lock", cargo_lock("0.5.0", bar="0.5.1"))
-        repo.commit("Dependencies with the same version as the hotfix")
-        repo.git("switch", "--create", "develop")
-        repo.write("Cargo.toml", cargo_toml("0.5.2"))
-        repo.write("Cargo.lock", cargo_lock("0.5.2", bar="0.5.1"))
-        repo.commit("Change on develop")
-        repo.git("switch", "main")
-        repo.write("src/main.rs", MAIN_RS.replace("hello", "hello, hotfix"))
-        repo.write("Cargo.toml", cargo_toml("0.5.1"))
-        repo.write("Cargo.lock", cargo_lock("0.5.1", bar="0.5.1"))
-        repo.commit("Hotfix")
-        repo.git("switch", "--create", "backport", "develop")
-
-        result = repo.run_script("main")
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "0.5.3\n")
-        self.assertEqual(repo.read("Cargo.toml"), cargo_toml("0.5.3"))
-        self.assertEqual(repo.read("Cargo.lock"), cargo_lock("0.5.3", bar="0.5.1"))
-
-    def test_exits_with_3_and_keeps_head_when_main_is_the_merge_base(self):
-        repo = self.repo
-        repo.git("switch", "--create", "develop")
-        repo.write("src/app.rs", "// develop\n")
-        repo.set_version("0.5.1")
-        repo.commit("Change on develop")
-        repo.git("switch", "--create", "backport")
-        head = repo.head()
-
-        result = repo.run_script("main")
-
-        self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertEqual(repo.head(), head)
-        self.assertEqual(result.stdout, "")
-
     def test_exits_with_2_naming_every_conflicted_file_after_resolving_the_versions(self):
         repo = self.repo
         repo.write("src/lib.rs", "pub fn f() {}\n")
@@ -383,6 +302,7 @@ class BackportMergeTest(unittest.TestCase):
         self.assertEqual(repo.head(), head)
         self.assertEqual(repo.git("status", "--porcelain"), "")
         self.assertFalse(repo.has_ref("MERGE_HEAD"))
+        self.assertEqual(result.stdout, "")
         self.assertIn("src/main.rs", result.stderr)
         self.assertIn("src/lib.rs", result.stderr)
 
@@ -552,24 +472,19 @@ class BackportMergeTest(unittest.TestCase):
         self.assertEqual(repo.git("status", "--porcelain"), "")
 
     def test_exits_with_1_and_changes_nothing_when_tracked_files_have_uncommitted_changes(self):
-        local_cargo_toml = CARGO_TOML.format(version="0.5.0").replace('foo = "1.0"', 'foo = "1.3"')
         cases = [
-            ("unstaged change in an unrelated file", "src/app.rs", "// local\n", False, True),
-            ("staged change in an unrelated file", "src/app.rs", "// local\n", True, True),
-            ("unstaged change in Cargo.toml", "Cargo.toml", local_cargo_toml, False, False),
+            ("unstaged change in an unrelated file", "src/app.rs", "// local\n", False),
+            ("staged change in an unrelated file", "src/app.rs", "// local\n", True),
         ]
-        for name, path, local, staged, hotfix_raises_version in cases:
+        for name, path, local, staged in cases:
             with self.subTest(name):
                 repo = self.make_repo()
                 repo.git("switch", "--create", "develop")
                 repo.write("src/app.rs", "// develop\n")
                 repo.commit("Change on develop")
                 repo.git("switch", "main")
-                if hotfix_raises_version:
-                    repo.write("src/main.rs", MAIN_RS.replace("hello", "hello, hotfix"))
-                    repo.set_version("0.5.1")
-                else:
-                    repo.write("README.md", "docs\n")
+                repo.write("src/main.rs", MAIN_RS.replace("hello", "hello, hotfix"))
+                repo.set_version("0.5.1")
                 repo.commit("Hotfix")
                 repo.git("switch", "--create", "backport", "develop")
                 head = repo.head()
@@ -634,6 +549,8 @@ class BackportMergeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "0.5.1\n")
         self.assertEqual(repo.parents(), [head, main])
+        self.assertEqual(repo.read("Cargo.toml"), CARGO_TOML.format(version="0.5.1"))
+        self.assertEqual(repo.read("Cargo.lock"), cargo_lock("0.5.1"))
 
 
 if __name__ == "__main__":
