@@ -61,13 +61,7 @@ impl Pairing {
 
 /// 中継の URL を WebSocket 用に直す。暗号化しない接続はテスト用に localhost だけ認める
 pub fn relay_ws_base(url: &str) -> Result<Url, String> {
-    let s = url.trim();
-    let s = if s.contains("://") {
-        s.to_owned()
-    } else {
-        format!("https://{s}")
-    };
-    let mut u = Url::parse(&s).map_err(|_| "中継の URL が正しくありません".to_owned())?;
+    let mut u = parse_relay_url(url).map_err(|_| "中継の URL が正しくありません".to_owned())?;
     let local = matches!(u.host_str(), Some("localhost" | "127.0.0.1"));
     let scheme = match u.scheme() {
         "https" | "wss" => "wss",
@@ -77,6 +71,65 @@ pub fn relay_ws_base(url: &str) -> Result<Url, String> {
     u.set_scheme(scheme)
         .map_err(|_| "中継の URL が正しくありません".to_owned())?;
     Ok(u)
+}
+
+/// 中継の URL から、認証情報を含み得る部分（ユーザー名、パスワード、クエリ、フラグメント）を除いて返す
+/// 除く部分が無ければ、前後の空白だけを除いた文字列を返す
+/// 除いたときは、スキームが無ければ `https://` を補い、末尾の `/` を付けない
+/// URL として読めないか、認証情報を分けられなければ `None`
+pub fn strip_relay_credentials(url: &str) -> Option<String> {
+    let s = url.trim();
+    let u = parse_relay_url(s).ok()?;
+    // `https:/user:pass@…` のような書き間違いでは、認証情報がパスに入る
+    if !s.contains("://") && u.path().contains('@') {
+        return None;
+    }
+    // 表記が変わると、取り込んだ端末が中継へ繋ぎ直す
+    if u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none()
+    {
+        return Some(s.to_owned());
+    }
+    without_credentials(u)
+}
+
+/// 中継の URL が実際に指す接続先を、ユーザー名、パスワード、クエリ、フラグメントを除いて返す
+/// スキームが無ければ `https://` を補い、末尾の `/` を付けない
+/// `https:/user:pass@…` のような書き間違いでパスに入った認証情報は残る
+/// URL として読めないか、認証情報を分けられなければ、前後の空白だけを除いて返す
+/// その場合は認証情報、クエリ、フラグメントが残る
+/// `wss` は `https` に、`ws` は `http` に揃える。どちらも繋がる相手は同じになる
+pub fn relay_destination(url: &str) -> String {
+    parse_relay_url(url)
+        .ok()
+        .and_then(|mut u| {
+            match u.scheme() {
+                "wss" => u.set_scheme("https").ok()?,
+                "ws" => u.set_scheme("http").ok()?,
+                _ => {}
+            }
+            without_credentials(u)
+        })
+        .unwrap_or_else(|| url.trim().to_owned())
+}
+
+fn without_credentials(mut u: Url) -> Option<String> {
+    u.set_username("").ok()?;
+    u.set_password(None).ok()?;
+    u.set_query(None);
+    u.set_fragment(None);
+    Some(u.as_str().trim_end_matches('/').to_owned())
+}
+
+fn parse_relay_url(url: &str) -> Result<Url, url::ParseError> {
+    let s = url.trim();
+    if s.contains("://") {
+        Url::parse(s)
+    } else {
+        Url::parse(&format!("https://{s}"))
+    }
 }
 
 #[cfg(test)]
@@ -105,5 +158,23 @@ mod tests {
             "ws"
         );
         assert!(relay_ws_base("http://example.com").is_err());
+    }
+
+    #[test]
+    fn 中継の接続先は_websocket_のスキームで書いても同じになる() {
+        for (case, url, want) in [
+            (
+                "https と同じ相手に繋がる wss",
+                "wss://relay.example.com",
+                "https://relay.example.com",
+            ),
+            (
+                "http と同じ相手に繋がる ws",
+                "ws://localhost:8787",
+                "http://localhost:8787",
+            ),
+        ] {
+            assert_eq!(relay_destination(url), want, "{case}");
+        }
     }
 }

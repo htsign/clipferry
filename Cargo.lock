@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "clipferry"
-version = "0.1.4"
+version = "0.2.1"
 dependencies = [
  "base64",
  "clipferry-core",
@@ -350,13 +350,14 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "tempfile",
  "windows",
  "winresource",
 ]
 
 [[package]]
 name = "clipferry-core"
-version = "0.1.4"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "base64",
