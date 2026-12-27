@@ -18,8 +18,6 @@ struct Shared {
     #[serde(skip_serializing_if = "Option::is_none")]
     notify: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    respect_exclusion: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     share_text: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     share_images: Option<bool>,
@@ -55,7 +53,6 @@ pub fn export(settings: &Settings, ui: &UiSettings) -> String {
         hotkey: Some(ui.hotkey),
         close_on_pick: Some(ui.close_on_pick),
         notify: Some(ui.notify),
-        respect_exclusion: Some(ui.respect_exclusion),
         share_text: Some(settings.share_text),
         share_images: Some(settings.share_images),
         share_files: Some(settings.share_files),
@@ -90,7 +87,6 @@ pub fn import(text: &str, settings: &mut Settings, ui: &mut UiSettings) -> Resul
         hotkey,
         close_on_pick,
         notify,
-        respect_exclusion,
         share_text,
         share_images,
         share_files,
@@ -109,7 +105,6 @@ pub fn import(text: &str, settings: &mut Settings, ui: &mut UiSettings) -> Resul
     overwrite(&mut ui.hotkey, hotkey);
     overwrite(&mut ui.close_on_pick, close_on_pick);
     overwrite(&mut ui.notify, notify);
-    overwrite(&mut ui.respect_exclusion, respect_exclusion);
     overwrite(&mut settings.share_text, share_text);
     overwrite(&mut settings.share_images, share_images);
     overwrite(&mut settings.share_files, share_files);
@@ -196,7 +191,6 @@ mod tests {
                 },
                 "close_on_pick": false,
                 "notify": true,
-                "respect_exclusion": false,
                 "share_text": false,
                 "share_images": false,
                 "share_files": false,
@@ -283,7 +277,8 @@ mod tests {
             device_name: "PC-B".into(),
             ..Settings::default()
         };
-        let (mut settings, mut ui) = (before.clone(), UiSettings::default());
+        let before_ui = UiSettings::default();
+        let (mut settings, mut ui) = (before.clone(), before_ui.clone());
 
         let result = import(&export(&source, &source_ui), &mut settings, &mut ui);
 
@@ -299,7 +294,13 @@ mod tests {
                 ..source
             }
         );
-        assert_eq!(ui, source_ui);
+        assert_eq!(
+            ui,
+            UiSettings {
+                respect_exclusion: before_ui.respect_exclusion,
+                ..source_ui
+            }
+        );
     }
 
     #[test]
@@ -315,6 +316,7 @@ mod tests {
             "relay_seq": 99,
             "send": true,
             "receive": true,
+            "respect_exclusion": true,
             "知らない項目": {"a": 1},
         });
 
