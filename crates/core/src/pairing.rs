@@ -98,9 +98,14 @@ pub fn strip_relay_credentials(url: &str) -> Option<String> {
 /// 中継の URL が実際に指す接続先を、ユーザー名、パスワード、クエリ、フラグメントを除いて返す
 /// スキームが無ければ `https://` を補い、末尾の `/` を付けない
 /// `https:/user:pass@…` のような書き間違いでパスに入った認証情報は残る
-/// URL として読めなければ `None`
-pub fn relay_destination(url: &str) -> Option<String> {
-    without_credentials(parse_relay_url(url).ok()?)
+/// URL として読めないか、認証情報を分けられなければ、前後の空白だけを除いて返す
+/// その場合は認証情報、クエリ、フラグメントが残る
+/// `https` と `wss` のように同じ相手に繋がる組でも、スキームが違えば別の文字列を返す
+pub fn relay_destination(url: &str) -> String {
+    parse_relay_url(url)
+        .ok()
+        .and_then(without_credentials)
+        .unwrap_or_else(|| url.trim().to_owned())
 }
 
 fn without_credentials(mut u: Url) -> Option<String> {
