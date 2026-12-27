@@ -144,7 +144,7 @@ class Engine(
         keys = newKeys
         relayKey = newRelayKey
         // 部屋か中継が変わったら、受信位置を最初から数える
-        if (!sameKeys || s.relayUrl != old.relayUrl) updateRelaySeq(-1)
+        if (!sameKeys || relayDestination(s.relayUrl) != relayDestination(old.relayUrl)) updateRelaySeq(-1)
         historyEdit { keep ->
             if (s.historyPersist != old.historyPersist) setStore(historyKey.takeIf { s.historyPersist })
             if (s.historyLimit != old.historyLimit) setLimit(s.historyLimit, keep)

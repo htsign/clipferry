@@ -54,3 +54,25 @@ fun relayBase(url: String): String {
     val port = if (u.port > 0) ":${u.port}" else ""
     return "$scheme://${u.host}$port${u.path.orEmpty().trimEnd('/')}"
 }
+
+/**
+ * 中継の URL が指す接続先を、認証情報、クエリ、フラグメントを除いて返す。読めなければ前後の空白だけを除いて返す
+ * `https` と `wss` のように同じ相手に繋がる組でも、スキームが違えば別の文字列を返す
+ */
+internal fun relayDestination(url: String): String {
+    val s = url.trim()
+    val u = try {
+        URI(if ("://" in s) s else "https://$s")
+    } catch (_: URISyntaxException) {
+        return s
+    }
+    val scheme = u.scheme?.lowercase() ?: return s
+    val host = u.host?.lowercase() ?: return s
+    val defaultPort = when (scheme) {
+        "https", "wss" -> 443
+        "http", "ws" -> 80
+        else -> -1
+    }
+    val port = if (u.port == -1 || u.port == defaultPort) "" else ":${u.port}"
+    return "$scheme://$host$port${u.rawPath.trimEnd('/')}"
+}

@@ -58,6 +58,53 @@ class PureTest {
     }
 
     @Test
+    fun `中継の接続先は書き方だけの違いなら同じで、指す先が違えば別になる`() {
+        for ((case, url, want) in listOf(
+            Triple("前後に空白がある", " https://relay.example.com\n", "https://relay.example.com"),
+            Triple("スキームが無い", "relay.example.com", "https://relay.example.com"),
+            Triple("末尾に / がある", "https://relay.example.com/", "https://relay.example.com"),
+            Triple("スキームとホストに大文字がある", "HTTPS://Relay.example.com", "https://relay.example.com"),
+            Triple("既定のポートを書いている", "https://relay.example.com:443", "https://relay.example.com"),
+            Triple("認証情報が付いている", "https://user:pass@relay.example.com", "https://relay.example.com"),
+            Triple("クエリとフラグメントが付いている", "https://relay.example.com?a=1#b", "https://relay.example.com"),
+            Triple("既定でないポート", "https://relay.example.com:8443", "https://relay.example.com:8443"),
+            Triple("大文字のあるパス", "https://relay.example.com/Sub", "https://relay.example.com/Sub"),
+            Triple("https と同じ相手に繋がる wss", "wss://relay.example.com", "wss://relay.example.com"),
+            Triple("URL として読めない", " relay example.com ", "relay example.com"),
+        )) {
+            assertEquals(want, relayDestination(url), case)
+        }
+    }
+
+    private object Ignore : Listener {
+        override fun onReceived(clip: Clip, apply: Boolean) {}
+        override fun onRelaySeq(seq: Long) {}
+    }
+
+    @Test
+    fun `鍵が同じなら中継の接続先が変わったときだけ受信位置を最初に戻す`() {
+        for ((case, url, want) in listOf(
+            Triple("表記だけが違う同じ接続先", "https://relay.example/", 7L),
+            Triple("別の接続先", "https://other.example", -1L),
+        )) {
+            val dir = Files.createTempDirectory("e").toFile()
+            try {
+                val s = Settings(lanEnabled = false, relayUrl = "https://relay.example")
+                val engine = Engine(dir, s, Keys(ByteArray(32)), "", ByteArray(32), 7, Ignore)
+                try {
+                    engine.configure(s.copy(relayUrl = url), Keys(ByteArray(32)), "")
+
+                    assertEquals(want, engine.relaySeq, case)
+                } finally {
+                    engine.close()
+                }
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
     fun `危険なファイル名を無害化する`() {
         assertEquals("etc/passwd", sanitizePath("../../etc/passwd"))
         assertEquals("C_/Windows/a.txt", sanitizePath("C:\\Windows\\a.txt"))
