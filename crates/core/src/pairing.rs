@@ -84,7 +84,7 @@ pub fn strip_relay_credentials(url: &str) -> Option<String> {
     if !s.contains("://") && u.path().contains('@') {
         return None;
     }
-    // 表記が変わると、取り込んだ端末で別の中継と見做され、受信位置が戻る
+    // 表記が変わると、取り込んだ端末が中継へ繋ぎ直す
     if u.username().is_empty()
         && u.password().is_none()
         && u.query().is_none()

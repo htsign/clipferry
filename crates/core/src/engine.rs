@@ -1,6 +1,7 @@
 use crate::clip::{Clip, Content, Header, Id, Kind};
 use crate::crypto::Keys;
 use crate::history::{Entry, History};
+use crate::pairing::relay_destination;
 use crate::proto::{self, Hello, INLINE_MAX, Message};
 use crate::settings::Settings;
 use crate::{lan, now_ms, relay};
@@ -747,11 +748,12 @@ impl Engine {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = relay_key;
         // 受信位置はこちらが持っている値が最新。部屋か中継が変わったら最初から数える
-        s.relay_seq = if same_keys && s.relay_url == old.relay_url {
-            old.relay_seq
-        } else {
-            -1
-        };
+        s.relay_seq =
+            if same_keys && relay_destination(&s.relay_url) == relay_destination(&old.relay_url) {
+                old.relay_seq
+            } else {
+                -1
+            };
         let seq = s.relay_seq;
         *self
             .inner
