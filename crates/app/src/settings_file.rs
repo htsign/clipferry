@@ -131,9 +131,9 @@ pub fn import(text: &str, settings: &mut Settings, ui: &mut UiSettings) -> Resul
     Ok(())
 }
 
-/// `before` の設定を `after` に変える前に、利用者の確認が要る変化の説明を返す
-/// 空なら確認は要らない
-pub fn changes_to_confirm(before: &Settings, after: &Settings) -> Vec<String> {
+/// `before` の設定を `after` に変えると中継の接続先が変わるなら、その説明を返す
+/// 変わらないか、`after` の接続先が空なら空を返す
+pub fn relay_change(before: &Settings, after: &Settings) -> Vec<String> {
     // 設定の文字列のままでは、改行や似た文字で別の接続先に見せかけられる
     let [before, after] = [before, after]
         .map(|s| relay_destination(&s.relay_url).unwrap_or_else(|| s.relay_url.trim().to_owned()));
@@ -144,6 +144,25 @@ pub fn changes_to_confirm(before: &Settings, after: &Settings) -> Vec<String> {
     vec![format!(
         "中継の接続先: {before}\n→ {after}\nアクセスキーも新しい接続先へ送られます"
     )]
+}
+
+/// `before` の設定を `after` に変えると消える履歴の説明を返す
+/// `history_len` は今の履歴の件数で、0 なら何も消えない
+/// `after` の上限は、適用するときと同じ範囲に丸めて扱う
+pub fn lost_history(before: &Settings, after: &Settings, history_len: usize) -> Vec<String> {
+    let mut after = after.clone();
+    after.normalize();
+    let mut lost = Vec::new();
+    if history_len > 0 && before.history_persist && !after.history_persist {
+        lost.push("ディスクに記録した履歴を消します".into());
+    }
+    if after.history_limit < history_len {
+        lost.push(format!(
+            "履歴の上限が {} 件から {} 件になり、古い項目を消します",
+            before.history_limit, after.history_limit
+        ));
+    }
+    lost
 }
 
 /// `path` のファイルを `write` が書いた内容に丸ごと置き換える
@@ -498,9 +517,75 @@ mod tests {
                 ..Settings::default()
             });
 
-            let changes = changes_to_confirm(&before, &after);
+            let changes = relay_change(&before, &after);
 
             assert_eq!(changes, want, "{case}");
+        }
+    }
+
+    #[test]
+    fn 消える履歴があるときだけ消え方を説明する() {
+        const DISK: &str = "ディスクに記録した履歴を消します";
+        // 設定は (history_persist, history_limit)
+        for (case, before, after, history_len, want) in [
+            ("記録をやめる", (true, 30), (false, 30), 1, vec![DISK]),
+            (
+                "記録をやめるが履歴が無い",
+                (true, 30),
+                (false, 30),
+                0,
+                vec![],
+            ),
+            ("記録を始める", (false, 30), (true, 30), 1, vec![]),
+            (
+                "下げた上限を 1 件超える",
+                (true, 30),
+                (true, 10),
+                11,
+                vec!["履歴の上限が 30 件から 10 件になり、古い項目を消します"],
+            ),
+            (
+                "下げた上限にちょうど収まる",
+                (false, 30),
+                (false, 10),
+                10,
+                vec![],
+            ),
+            (
+                "丸めた上限を超える",
+                (false, 30),
+                (false, 0),
+                2,
+                vec!["履歴の上限が 30 件から 1 件になり、古い項目を消します"],
+            ),
+            (
+                "丸めた上限にちょうど収まる",
+                (false, 30),
+                (false, 0),
+                1,
+                vec![],
+            ),
+            (
+                "記録をやめて上限も超える",
+                (true, 30),
+                (false, 10),
+                11,
+                vec![
+                    DISK,
+                    "履歴の上限が 30 件から 10 件になり、古い項目を消します",
+                ],
+            ),
+        ] {
+            let [before, after] =
+                [before, after].map(|(history_persist, history_limit)| Settings {
+                    history_persist,
+                    history_limit,
+                    ..Settings::default()
+                });
+
+            let lost = lost_history(&before, &after, history_len);
+
+            assert_eq!(lost, want, "{case}");
         }
     }
 

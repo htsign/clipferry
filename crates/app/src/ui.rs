@@ -81,12 +81,23 @@ impl Draft {
     }
 
     /// 確認が要る変化の一覧が `confirmed` と違えば、何も変えずにその一覧を返す
-    fn import(&mut self, text: &str, confirmed: &[String]) -> Result<Option<Vec<String>>, String> {
+    /// `history_len` は今の履歴の件数
+    fn import(
+        &mut self,
+        text: &str,
+        confirmed: &[String],
+        history_len: usize,
+    ) -> Result<Option<Vec<String>>, String> {
         let mut next = self.clone();
         settings_file::import(text, &mut next.settings, &mut next.ui)?;
         // normalize は peers から lan_peers を作り直す
         next.peers = next.settings.lan_peers.join("\n");
-        let changes = settings_file::changes_to_confirm(&self.settings, &next.settings);
+        let mut changes = settings_file::relay_change(&self.settings, &next.settings);
+        changes.extend(settings_file::lost_history(
+            &self.settings,
+            &next.settings,
+            history_len,
+        ));
         // 保留中に画面で設定を変えると一覧が変わるので、その場合は確認し直す
         if !changes.is_empty() && changes != confirmed {
             return Ok(Some(changes));
@@ -412,7 +423,8 @@ impl Window {
     ) -> Option<Result<&'static str, String>> {
         // 開いている間の変更（トレイの一時停止など）を、古い値で上書きしないようにする
         self.sync(ctx, true);
-        match self.draft.import(&text, confirmed) {
+        let history_len = self.app.engine().snapshot().entries.len();
+        match self.draft.import(&text, confirmed, history_len) {
             Err(e) => Some(Err(e)),
             Ok(Some(changes)) => {
                 self.pending_import = Some((text, changes));
@@ -1352,6 +1364,7 @@ mod tests {
         let result = draft.import(
             r#"{"lan_peers": ["192.0.2.1:50001", "pc-b.example.com"]}"#,
             &[],
+            0,
         );
         draft.normalize();
 
@@ -1366,9 +1379,9 @@ mod tests {
     fn 確認した変化と同じなら取り込む() {
         let text = r#"{"relay_url": "https://other.example.net"}"#;
         let mut draft = draft("https://relay.example.com");
-        let confirmed = draft.import(text, &[]).unwrap().unwrap();
+        let confirmed = draft.import(text, &[], 0).unwrap().unwrap();
 
-        let result = draft.import(text, &confirmed);
+        let result = draft.import(text, &confirmed, 0);
 
         assert_eq!(result, Ok(None));
         assert_eq!(draft.settings.relay_url, "https://other.example.net");
@@ -1377,13 +1390,14 @@ mod tests {
     #[test]
     fn 確認した後に変化の内容が変われば取り込まずに確認し直す() {
         let text = r#"{"relay_url": "https://other.example.net", "notify": true,
-            "lan_peers": ["192.0.2.1:50001"]}"#;
+            "lan_peers": ["192.0.2.1:50001"], "history_limit": 10}"#;
         let mut draft = draft("https://relay.example.com");
-        let confirmed = draft.import(text, &[]).unwrap().unwrap();
+        draft.settings.history_limit = 30;
+        let confirmed = draft.import(text, &[], 11).unwrap().unwrap();
         draft.settings.relay_url = "https://changed.example.org".into();
         let before = draft.clone();
 
-        let result = draft.import(text, &confirmed);
+        let result = draft.import(text, &confirmed, 11);
 
         assert_eq!(
             result,
@@ -1391,7 +1405,8 @@ mod tests {
                 "中継の接続先: https://changed.example.org\n\
                  → https://other.example.net\n\
                  アクセスキーも新しい接続先へ送られます"
-                    .into()
+                    .into(),
+                "履歴の上限が 30 件から 10 件になり、古い項目を消します".into(),
             ]))
         );
         assert!(draft == before, "取り込み前の値から変わっている");
