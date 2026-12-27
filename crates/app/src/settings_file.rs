@@ -1,9 +1,12 @@
 //! 設定を別の端末へ移すためのファイル
 
 use crate::config::{Hotkey, Theme, UiSettings};
-use clipferry_core::Settings;
 use clipferry_core::pairing::{relay_ws_base, strip_relay_credentials};
+use clipferry_core::{Id, Settings};
 use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::Path;
 
 /// ファイルに書く項目
 /// `None` の項目は書き出さない
@@ -128,6 +131,28 @@ pub fn import(text: &str, settings: &mut Settings, ui: &mut UiSettings) -> Resul
     Ok(())
 }
 
+/// `path` のファイルを `write` が書いた内容に丸ごと置き換える
+/// 途中で失敗したら `path` のファイルを変えず、書きかけのファイルも残さない
+pub fn replace_file(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    // 保存先の名前に足すと長さの上限を超え得るので、保存先の名前は使わない
+    let temp = path.with_file_name(format!("clipferry-export-{}.tmp", Id::random()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let written = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    written
+        .and_then(|()| fs::rename(&temp, path))
+        .inspect_err(|_| {
+            // 返すのは元のエラーなので、後始末の失敗は捨てる
+            let _ = fs::remove_file(&temp);
+        })
+}
+
 fn overwrite<T>(current: &mut T, new: Option<T>) {
     if let Some(v) = new {
         *current = v;
@@ -138,6 +163,8 @@ fn overwrite<T>(current: &mut T, new: Option<T>) {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+    use std::io::Write;
 
     /// 端末 ID 以外の全項目を既定値から変えた設定
     fn customized() -> (Settings, UiSettings) {
@@ -388,5 +415,50 @@ mod tests {
             assert_eq!(settings, before, "{case}");
             assert_eq!(ui, before_ui, "{case}");
         }
+    }
+
+    /// `dir` の直下の全ファイル（名前 → 中身）
+    fn files_in(dir: &Path) -> BTreeMap<String, String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let body = std::fs::read_to_string(e.path()).unwrap();
+                (e.file_name().into_string().unwrap(), body)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn 書き込みが途中で失敗したらフォルダーの中身は元のまま() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        std::fs::write(&path, "元の設定").unwrap();
+
+        let result = replace_file(&path, |f| {
+            f.write_all("書きかけ".as_bytes())?;
+            Err(io::ErrorKind::StorageFull.into())
+        });
+
+        assert!(result.is_err());
+        assert_eq!(
+            files_in(d.path()),
+            BTreeMap::from([("settings.json".into(), "元の設定".into())])
+        );
+    }
+
+    #[test]
+    fn 書き込みが成功したら既にあるファイルが新しい内容に丸ごと置き換わる() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        std::fs::write(&path, "新しい設定より長い元の設定").unwrap();
+
+        let result = replace_file(&path, |f| f.write_all("新しい設定".as_bytes()));
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            files_in(d.path()),
+            BTreeMap::from([("settings.json".into(), "新しい設定".into())])
+        );
     }
 }

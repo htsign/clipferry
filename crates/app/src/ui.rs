@@ -15,6 +15,7 @@ use eframe::egui::{
     TextureHandle, Vec2, vec2,
 };
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 
@@ -130,7 +131,8 @@ fn export_to_file(owner: Option<isize>, text: &str) -> FileResult {
     let path = platform::save_file_dialog(owner, "clipferry-settings.json")
         .map_err(|e| format!("保存先を選べません: {e}"))?;
     let Some(path) = path else { return Ok(None) };
-    std::fs::write(path, text).map_err(|e| format!("ファイルに書き込めません: {e}"))?;
+    settings_file::replace_file(&path, |f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("ファイルに書き込めません: {e}"))?;
     Ok(Some(FileOutcome::Exported))
 }
 
