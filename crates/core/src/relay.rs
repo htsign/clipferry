@@ -5,11 +5,13 @@ use crate::pairing::relay_ws_base;
 use crate::proto::Message;
 use crate::receive::Assembler;
 use futures_util::{SinkExt, StreamExt};
+use rustls_platform_verifier::BuilderVerifierExt;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+use tokio_tungstenite::Connector;
 use tokio_tungstenite::tungstenite::{
     self, Message as Ws, client::IntoClientRequest, http::HeaderValue,
 };
@@ -85,7 +87,25 @@ async fn session(inner: &Arc<Inner>, keys: &Keys) -> (Failure, bool) {
     let token = HeaderValue::from_str(&hex(&keys.relay_token)).expect("16 進文字列");
     req.headers_mut().insert("X-Room-Token", token);
 
-    let ws = match timeout(CONNECT, tokio_tungstenite::connect_async(req)).await {
+    // 平文の接続は、証明書の検証の準備に失敗する環境でも繋がるようにする
+    let connector = if url.scheme() == "ws" {
+        Connector::Plain
+    } else {
+        match tls_connector() {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    Failure::Retry(format!(
+                        "中継に接続できません（証明書を検証する準備に失敗しました: {e}）"
+                    )),
+                    false,
+                );
+            }
+        }
+    };
+    let connect =
+        tokio_tungstenite::connect_async_tls_with_config(req, None, false, Some(connector));
+    let ws = match timeout(CONNECT, connect).await {
         Err(_) => {
             return (
                 Failure::Retry("中継に接続できません（時間切れ）".into()),
@@ -103,7 +123,7 @@ async fn session(inner: &Arc<Inner>, keys: &Keys) -> (Failure, bool) {
             };
             return (fail, false);
         }
-        Ok(Err(e)) => return (Failure::Retry(format!("中継に接続できません: {e}")), false),
+        Ok(Err(e)) => return (Failure::Retry(connect_error_message(&e)), false),
         Ok(Ok((ws, _))) => ws,
     };
     let (tx, mut rx) = ws.split();
@@ -207,6 +227,42 @@ async fn session(inner: &Arc<Inner>, keys: &Keys) -> (Failure, bool) {
     )
 }
 
+/// 証明書の検証を OS に合わせて行う TLS の設定を作る
+fn tls_connector() -> Result<Connector, rustls::Error> {
+    // 非推奨の理由は耐量子の鍵交換が無いことだけなので、ring を使い続ける
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(config)))
+}
+
+fn connect_error_message(e: &tungstenite::Error) -> String {
+    use rustls::CertificateError as Cert;
+
+    // rustls の TLS のエラーは、I/O のエラーに包まれて返る
+    let tls = match e {
+        tungstenite::Error::Io(io) => io.get_ref().and_then(|e| e.downcast_ref()),
+        _ => None,
+    };
+    let reason = match tls {
+        Some(rustls::Error::InvalidCertificate(c)) => match c {
+            Cert::UnknownIssuer => "サーバー証明書を信頼できません".to_owned(),
+            Cert::Expired | Cert::ExpiredContext { .. } => {
+                "サーバー証明書の期限が切れています".to_owned()
+            }
+            Cert::NotValidForName | Cert::NotValidForNameContext { .. } => {
+                "サーバー証明書の名前が接続先と一致しません".to_owned()
+            }
+            _ => format!("サーバー証明書を検証できません: {e}"),
+        },
+        _ => return format!("中継に接続できません: {e}"),
+    };
+    format!("中継に接続できません（{reason}）")
+}
+
 fn on_text(inner: &Inner, t: &str, out: &mpsc::UnboundedSender<Out>) {
     #[derive(serde::Deserialize)]
     #[serde(tag = "t", rename_all = "lowercase")]
@@ -268,5 +324,71 @@ impl MessageSink for RelaySink {
         timeout(SILENCE, self.tx.send(Ws::Binary(f.into())))
             .await?
             .map_err(io::Error::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::pki_types::{ServerName, UnixTime};
+    use rustls::{AlertDescription, CertificateError as Cert, Error as Tls};
+
+    #[test]
+    fn 接続の失敗は証明書が原因なら理由を日本語で伝えそれ以外はエラーをそのまま伝える() {
+        let at = |secs| UnixTime::since_unix_epoch(Duration::from_secs(secs));
+        let untrusted = "中継に接続できません（サーバー証明書を信頼できません）";
+        let expired = "中継に接続できません（サーバー証明書の期限が切れています）";
+        let wrong_name = "中継に接続できません（サーバー証明書の名前が接続先と一致しません）";
+
+        // want の {e} は、元のエラーの文言に置き換える
+        for (case, tls, want) in [
+            (
+                "信頼できない",
+                Tls::InvalidCertificate(Cert::UnknownIssuer),
+                untrusted,
+            ),
+            (
+                "期限切れ (Windows)",
+                Tls::InvalidCertificate(Cert::Expired),
+                expired,
+            ),
+            (
+                "期限切れ (Linux)",
+                Tls::InvalidCertificate(Cert::ExpiredContext {
+                    time: at(2),
+                    not_after: at(1),
+                }),
+                expired,
+            ),
+            (
+                "名前が違う (Windows)",
+                Tls::InvalidCertificate(Cert::NotValidForName),
+                wrong_name,
+            ),
+            (
+                "名前が違う (Linux)",
+                Tls::InvalidCertificate(Cert::NotValidForNameContext {
+                    expected: ServerName::try_from("relay.example").unwrap(),
+                    presented: vec![],
+                }),
+                wrong_name,
+            ),
+            (
+                "証明書のその他のエラー",
+                Tls::InvalidCertificate(Cert::Revoked),
+                "中継に接続できません（サーバー証明書を検証できません: {e}）",
+            ),
+            (
+                "証明書以外の TLS のエラー",
+                Tls::AlertReceived(AlertDescription::HandshakeFailure),
+                "中継に接続できません: {e}",
+            ),
+        ] {
+            let e = tungstenite::Error::Io(io::Error::new(io::ErrorKind::InvalidData, tls));
+
+            let got = connect_error_message(&e);
+
+            assert_eq!(got, want.replace("{e}", &e.to_string()), "{case}");
+        }
     }
 }
