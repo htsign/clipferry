@@ -345,6 +345,7 @@ dependencies = [
  "base64",
  "clipferry-core",
  "eframe",
+ "gethostname",
  "image",
  "qrcode",
  "raw-window-handle",

@@ -131,6 +131,11 @@ fn dpapi(b: &[u8], seal: bool) -> io::Result<Vec<u8>> {
     }
 }
 
+/// 端末ごとのフォルダーに分けずに使う保存先。無ければ None
+pub fn default_dir() -> Option<PathBuf> {
+    None
+}
+
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into())
 }

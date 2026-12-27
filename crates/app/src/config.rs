@@ -1,5 +1,7 @@
-//! 設定ファイル。端末（マシン名とユーザー名の組）ごとのフォルダー `data/<端末名>` に、履歴や受信ファイルと一緒に置く
-//! `data` は exe と同じフォルダーに作り、書き込めない場所なら %APPDATA%\clipferry に作る
+//! 設定ファイル。履歴や受信ファイルと同じフォルダーに置く
+//! Linux は `$XDG_CONFIG_HOME/clipferry`（無ければ `~/.config/clipferry`）を使う
+//! Windows と `CLIPFERRY_HOME` を指定したときは、端末（マシン名とユーザー名の組）ごとのフォルダー `data/<端末名>` を使う
+//! Windows の `data` は exe と同じフォルダーに作り、書き込めない場所なら %APPDATA%\clipferry に作る
 
 use crate::platform;
 use base64::Engine as _;
@@ -8,6 +10,7 @@ use clipferry_core::clip::sanitize_path;
 use clipferry_core::crypto::random;
 use clipferry_core::{Id, Settings};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,30 +115,32 @@ pub struct Config {
 impl Config {
     /// 読み込めなかった項目があれば、2 つ目に理由が入る
     pub fn load() -> (Self, Option<String>) {
-        let bases = match std::env::var_os("CLIPFERRY_HOME") {
-            Some(d) => vec![d.into()],
-            None => {
-                let exe = std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(Path::to_path_buf));
-                let fallback =
-                    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("clipferry"));
-                let found: Vec<PathBuf> = exe.into_iter().chain(fallback).collect();
-                if found.is_empty() {
-                    vec![".".into()]
-                } else {
-                    found
-                }
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let location = choose_location(
+            std::env::var_os("CLIPFERRY_HOME"),
+            platform::default_dir(),
+            exe_dir,
+            std::env::var_os("APPDATA"),
+        );
+        match location {
+            Location::Direct(dir) => Self::open(dir),
+            Location::PerDevice(bases) => {
+                let device = device_folder(&platform::computer_name(), &platform::user_name());
+                Self::load_from(&bases, &device)
             }
-        };
-        let device = device_folder(&platform::computer_name(), &platform::user_name());
-        Self::load_from(&bases, &device)
+        }
     }
 
     /// `bases` のうち書き込める最初の候補の `data/<device>` から読み込む
     /// どれにも書き込めなければ最後の候補を使う。`bases` は空でないこと
     fn load_from(bases: &[PathBuf], device: &str) -> (Self, Option<String>) {
-        let dir = choose_dir(bases, device);
+        Self::open(choose_dir(bases, device))
+    }
+
+    /// `dir` の直下から読み込む
+    fn open(dir: PathBuf) -> (Self, Option<String>) {
         let path = dir.join("clipferry.json");
         let mut warn = None;
         let file = match std::fs::read(&path) {
@@ -193,7 +198,7 @@ impl Config {
         (c, warn)
     }
 
-    /// 端末ごとのフォルダー。設定・履歴・受信ファイルを置く
+    /// 設定・履歴・受信ファイルを置くフォルダー
     pub fn data_dir(&self) -> PathBuf {
         self.dir.clone()
     }
@@ -223,6 +228,36 @@ impl Config {
     }
 }
 
+/// 保存先の決め方
+#[derive(Debug, PartialEq)]
+enum Location {
+    /// このフォルダーの直下に置く
+    Direct(PathBuf),
+    /// 候補の下の端末ごとのフォルダーに置く
+    PerDevice(Vec<PathBuf>),
+}
+
+/// `CLIPFERRY_HOME`、OS の保存先、exe のフォルダーと `APPDATA` の順に選ぶ
+fn choose_location(
+    clipferry_home: Option<OsString>,
+    default_dir: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    appdata: Option<OsString>,
+) -> Location {
+    if let Some(home) = clipferry_home {
+        return Location::PerDevice(vec![home.into()]);
+    }
+    if let Some(dir) = default_dir {
+        return Location::Direct(dir);
+    }
+    let fallback = appdata.map(|d| PathBuf::from(d).join("clipferry"));
+    let mut bases: Vec<PathBuf> = exe_dir.into_iter().chain(fallback).collect();
+    if bases.is_empty() {
+        bases.push(".".into());
+    }
+    Location::PerDevice(bases)
+}
+
 fn choose_dir(bases: &[PathBuf], device: &str) -> PathBuf {
     let (last, rest) = bases.split_last().expect("保存先の候補がある");
     let folder = |base: &PathBuf| base.join("data").join(device);
@@ -247,7 +282,7 @@ fn writable(dir: &Path) -> bool {
 }
 
 fn device_folder(machine: &str, user: &str) -> String {
-    // Windows のユーザー名に `+` は使えないので、違う組が同じ名前にならない
+    // マシン名（ホスト名）に `+` は使えないので最初の `+` で分かれ、違う組が同じ名前にならない
     let name = format!("{machine}+{user}").replace(['/', '\\'], "_");
     sanitize_path(&name).to_string_lossy().into_owned()
 }
@@ -279,6 +314,39 @@ mod tests {
             }
         }
         files
+    }
+
+    #[test]
+    fn 保存先は_clipferry_home_と_os_の既定と_exe_のフォルダーの順に優先する() {
+        for (case, clipferry_home, default_dir, want) in [
+            (
+                "CLIPFERRY_HOME と OS の既定の保存先がある",
+                Some("home"),
+                Some("default"),
+                Location::PerDevice(vec!["home".into()]),
+            ),
+            (
+                "CLIPFERRY_HOME が無く OS の既定の保存先がある",
+                None,
+                Some("default"),
+                Location::Direct("default".into()),
+            ),
+            (
+                "どちらも無い",
+                None,
+                None,
+                Location::PerDevice(vec!["exe".into(), Path::new("appdata").join("clipferry")]),
+            ),
+        ] {
+            let got = choose_location(
+                clipferry_home.map(OsString::from),
+                default_dir.map(PathBuf::from),
+                Some("exe".into()),
+                Some("appdata".into()),
+            );
+
+            assert_eq!(got, want, "{case}");
+        }
     }
 
     #[test]
@@ -370,5 +438,24 @@ mod tests {
         let dir = next.join("data/PC-A-taro");
         assert_eq!(c.data_dir(), dir);
         assert!(dir.join("clipferry.json").is_file());
+    }
+
+    #[test]
+    fn 渡したフォルダーをそのまま使うときは直下に保存して読み直せる() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("clipferry");
+
+        let (mut c, _) = Config::open(dir.clone());
+        c.secret = Some([1; 32]);
+        c.save().unwrap();
+        let (again, _) = Config::open(dir.clone());
+
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["clipferry.json"], "階層を作らない");
+        assert_eq!(again.settings.device_id, c.settings.device_id);
+        assert_eq!(again.secret, Some([1; 32]));
     }
 }

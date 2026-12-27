@@ -37,6 +37,7 @@ windows = { version = "0.101", features = [
 # eframe の x11 は Linux で画面を確認するためだけに使う
 [target.'cfg(not(windows))'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["x11"] }
+gethostname = "1.1"
 
 [dev-dependencies]
 tempfile = "3"

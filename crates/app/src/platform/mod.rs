@@ -1,4 +1,4 @@
-//! OS に依存する処理。Windows 以外は画面を確認するための仮実装
+//! OS に依存する処理。Windows 以外でまだ実装していないものは stub の仮実装を使う
 
 use std::path::PathBuf;
 
@@ -27,6 +27,10 @@ mod windows;
 #[cfg(windows)]
 pub use self::windows::*;
 
+#[cfg(not(windows))]
+mod linux;
+#[cfg(not(windows))]
+pub use linux::*;
 #[cfg(not(windows))]
 mod stub;
 #[cfg(not(windows))]
