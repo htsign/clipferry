@@ -247,7 +247,8 @@ fn writable(dir: &Path) -> bool {
 }
 
 fn device_folder(machine: &str, user: &str) -> String {
-    let name = format!("{machine}-{user}").replace(['/', '\\'], "_");
+    // Windows のユーザー名に `+` は使えないので、違う組が同じ名前にならない
+    let name = format!("{machine}+{user}").replace(['/', '\\'], "_");
     sanitize_path(&name).to_string_lossy().into_owned()
 }
 
@@ -283,9 +284,10 @@ mod tests {
     #[test]
     fn 端末フォルダー名はマシン名とユーザー名をファイル名に使える形で繋ぐ() {
         for (case, machine, user, want) in [
-            ("使える文字だけ", "PC-A", "taro", "PC-A-taro"),
-            ("フォルダーの区切り", "a/b", r"c\d", "a_b-c_d"),
-            ("末尾の空白とピリオド", "PC-A", "taro. .", "PC-A-taro"),
+            ("使える文字だけ", "PC-A", "taro", "PC-A+taro"),
+            ("上の組と - の位置だけが違う", "PC", "A-taro", "PC+A-taro"),
+            ("フォルダーの区切り", "a/b", r"c\d", "a_b+c_d"),
+            ("末尾の空白とピリオド", "PC-A", "taro. .", "PC-A+taro"),
         ] {
             assert_eq!(device_folder(machine, user), want, "{case}");
         }
