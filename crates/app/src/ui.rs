@@ -4,6 +4,7 @@ use crate::app::{App, files_label, preview};
 use crate::config::{Theme, UiSettings};
 use crate::licenses::{self, License};
 use crate::platform::{self, SetClip};
+use crate::settings_file;
 use clipferry_core::engine::lock;
 use clipferry_core::settings::HISTORY_MAX;
 use clipferry_core::{
@@ -14,7 +15,8 @@ use eframe::egui::{
     TextureHandle, Vec2, vec2,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::io::Write;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 
 const ICON: &[u8] = include_bytes!("../../../assets/icon-256.png");
@@ -38,10 +40,12 @@ pub fn run(app: &Arc<App>) -> eframe::Result {
         options,
         Box::new(move |cc| {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let mut hwnd = None;
             if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
                 platform::adopt_window(h.hwnd.get());
+                hwnd = Some(h.hwnd.get());
             }
-            Ok(Box::new(Window::new(app, &cc.egui_ctx)))
+            Ok(Box::new(Window::new(app, &cc.egui_ctx, hwnd)))
         }),
     )
 }
@@ -76,6 +80,43 @@ impl Draft {
         }
     }
 
+    /// 確認が要る変化の一覧が `confirmed` と違えば、何も変えずにその一覧を返す
+    /// `history_len` は今の履歴の件数
+    fn import(
+        &mut self,
+        text: &str,
+        confirmed: &[String],
+        history_len: usize,
+    ) -> Result<Option<Vec<String>>, String> {
+        let mut next = self.clone();
+        settings_file::import(text, &mut next.settings, &mut next.ui)?;
+        // normalize は peers から lan_peers を作り直す
+        next.peers = next.settings.lan_peers.join("\n");
+        let mut changes = settings_file::relay_change(&self.settings, &next.settings);
+        changes.extend(settings_file::lost_history(
+            &self.settings,
+            &next.settings,
+            history_len,
+        ));
+        // 保留中に画面で設定を変えると一覧が変わるので、その場合は確認し直す
+        if !changes.is_empty() && changes != confirmed {
+            return Ok(Some(changes));
+        }
+        *self = next;
+        Ok(None)
+    }
+
+    /// 入力中の値を、反映する形に直す
+    fn normalize(&mut self) {
+        self.settings.lan_peers = self
+            .peers
+            .lines()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect();
+        self.settings.normalize();
+    }
+
     fn pairing(&self) -> Option<Pairing> {
         let on = self.settings.relay_enabled;
         self.secret.map(|secret| Pairing {
@@ -96,8 +137,44 @@ impl Draft {
 
 type Decoded = (Id, Option<egui::ColorImage>);
 
+enum FileOutcome {
+    Exported,
+    /// インポートするファイルの中身
+    Read(String),
+}
+
+/// 取り消されたら `Ok(None)`
+type FileResult = Result<Option<FileOutcome>, String>;
+
+fn export_to_file(owner: Option<isize>, text: &str) -> FileResult {
+    let path = platform::save_file_dialog(owner, "clipferry-settings.json")
+        .map_err(|e| format!("保存先を選べません: {e}"))?;
+    let Some(path) = path else { return Ok(None) };
+    settings_file::replace_file(&path, |f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("ファイルに書き込めません: {e}"))?;
+    Ok(Some(FileOutcome::Exported))
+}
+
+fn read_from_file(owner: Option<isize>) -> FileResult {
+    let path =
+        platform::open_file_dialog(owner).map_err(|e| format!("ファイルを選べません: {e}"))?;
+    let Some(path) = path else { return Ok(None) };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("ファイルを読めません: {e}"))?;
+    Ok(Some(FileOutcome::Read(text)))
+}
+
 struct Window {
     app: Arc<App>,
+    /// このウィンドウのハンドル。Windows 以外では None
+    hwnd: Option<isize>,
+    /// ファイルを選ぶ画面を開いている間は Some
+    file_task: Option<Receiver<FileResult>>,
+    /// 直前のエクスポートかインポートの結果
+    file_result: Option<Result<&'static str, String>>,
+    /// 確認を待っているインポートの、ファイルの中身と画面に出した変化の一覧
+    pending_import: Option<(String, Vec<String>)>,
+    /// 出した確認が見える位置まで、次の描画でスクロールする
+    reveal_pending: bool,
     tab: Tab,
     query: String,
     selected: usize,
@@ -236,7 +313,7 @@ fn set_theme(ctx: &egui::Context, t: Theme) {
 }
 
 impl Window {
-    fn new(app: Arc<App>, ctx: &egui::Context) -> Self {
+    fn new(app: Arc<App>, ctx: &egui::Context, hwnd: Option<isize>) -> Self {
         style(ctx);
         let draft = Draft::read(&app);
         set_theme(ctx, draft.ui.theme);
@@ -249,6 +326,11 @@ impl Window {
                 Tab::History
             },
             app,
+            hwnd,
+            file_task: None,
+            file_result: None,
+            pending_import: None,
+            reveal_pending: false,
             query: String::new(),
             selected: 0,
             scroll: false,
@@ -284,14 +366,7 @@ impl Window {
         if busy && !force {
             return;
         }
-        self.draft.settings.lan_peers = self
-            .draft
-            .peers
-            .lines()
-            .map(|l| l.trim().to_owned())
-            .filter(|l| !l.is_empty())
-            .collect();
-        self.draft.settings.normalize();
+        self.draft.normalize();
         let d = &self.draft;
         self.app.update(
             d.settings.clone(),
@@ -302,6 +377,65 @@ impl Window {
         set_theme(ctx, d.ui.theme);
         self.draft = Draft::read(&self.app);
         self.applied = self.draft.clone();
+    }
+
+    /// ファイルを選ぶ画面を別のスレッドで開く。描画中に開くと、ウィンドウのメッセージ処理が再入する
+    fn start_file_task(&mut self, ctx: &egui::Context, export: bool) {
+        self.sync(ctx, true);
+        self.file_result = None;
+        self.pending_import = None;
+        let text = export.then(|| settings_file::export(&self.draft.settings, &self.draft.ui));
+        let (tx, rx) = channel();
+        let (ctx, hwnd) = (ctx.clone(), self.hwnd);
+        std::thread::spawn(move || {
+            let result = match text {
+                Some(text) => export_to_file(hwnd, &text),
+                None => read_from_file(hwnd),
+            };
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.file_task = Some(rx);
+    }
+
+    fn finish_file_task(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.file_task else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("ファイルを扱う処理が中断しました".into()),
+        };
+        self.file_task = None;
+        self.file_result = match result {
+            Ok(None) => None,
+            Ok(Some(FileOutcome::Exported)) => Some(Ok("エクスポートしました")),
+            Ok(Some(FileOutcome::Read(text))) => self.import(ctx, text, &[]),
+            Err(e) => Some(Err(e)),
+        };
+    }
+
+    /// 確認が要る変化があり、その一覧が `confirmed` と違えば、取り込まずに保留して `None` を返す
+    fn import(
+        &mut self,
+        ctx: &egui::Context,
+        text: String,
+        confirmed: &[String],
+    ) -> Option<Result<&'static str, String>> {
+        // 開いている間の変更（トレイの一時停止など）を、古い値で上書きしないようにする
+        self.sync(ctx, true);
+        let history_len = self.app.engine().snapshot().entries.len();
+        match self.draft.import(&text, confirmed, history_len) {
+            Err(e) => Some(Err(e)),
+            Ok(Some(changes)) => {
+                self.pending_import = Some((text, changes));
+                self.reveal_pending = true;
+                None
+            }
+            Ok(None) => {
+                self.sync(ctx, true);
+                Some(Ok("インポートしました"))
+            }
+        }
     }
 
     fn pick(&mut self, ctx: &egui::Context, id: Id) {
@@ -326,6 +460,7 @@ impl eframe::App for Window {
         }
         self.thumbs
             .retain(|id, _| snap.entries.iter().any(|e| e.id() == *id));
+        self.finish_file_task(&ctx);
 
         let side = egui::Frame::new()
             .fill(ui.visuals().panel_fill)
@@ -1069,6 +1204,69 @@ impl Window {
                 }
             });
         });
+        let mut export = None;
+        // 保留中のインポートへの答え。取り込むなら true
+        let mut answer = None;
+        section(ui, "設定の移行", p, |ui| {
+            ui.add_enabled_ui(self.file_task.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("エクスポート").clicked() {
+                        export = Some(true);
+                    }
+                    if ui.button("インポート").clicked() {
+                        export = Some(false);
+                    }
+                });
+            });
+            if let Some((_, changes)) = &self.pending_import {
+                let confirm = ui.scope(|ui| {
+                    note(ui, "インポートすると、次のように変わります", p.bad);
+                    for c in changes {
+                        ui.horizontal_top(|ui| {
+                            note(ui, "・", p.bad);
+                            // 列に分けて、折り返した行と 2 行目以降の字下げを揃える
+                            ui.vertical(|ui| {
+                                for line in c.lines() {
+                                    note(ui, line, p.bad);
+                                }
+                            });
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("取り込む").color(p.bad)).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button("やめる").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+                // 毎フレーム行うと、利用者がスクロールできなくなる
+                if std::mem::take(&mut self.reveal_pending) {
+                    confirm.response.scroll_to_me(None);
+                }
+            }
+            match &self.file_result {
+                Some(Ok(message)) => note(ui, message, p.ok),
+                Some(Err(e)) => note(ui, e, p.bad),
+                None => {}
+            }
+            weak(
+                ui,
+                "設定をファイルにして他の PC と揃えます。端末の名前、送る・受け取るの切り替え、記録しない指定のあるコピーを無視する設定、Windows の起動時に常駐を始める設定、ペアリングキー、アクセスキーは含まれません",
+            );
+        });
+        if let Some(answer) = answer
+            && let Some((text, changes)) = self.pending_import.take()
+            && answer
+        {
+            let ctx = ui.ctx().clone();
+            self.file_result = self.import(&ctx, text, &changes);
+        }
+        if let Some(export) = export {
+            let ctx = ui.ctx().clone();
+            self.start_file_task(&ctx, export);
+        }
         egui::CollapsingHeader::new("記録").show(ui, |ui| {
             if snap.log.is_empty() {
                 weak(ui, "問題は記録されていません");
@@ -1140,4 +1338,77 @@ fn qr(s: &str) -> Option<egui::ColorImage> {
         })
         .collect();
     Some(egui::ColorImage::new([side, side], px))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(relay_url: &str) -> Draft {
+        Draft {
+            settings: Settings {
+                relay_url: relay_url.into(),
+                ..Settings::default()
+            },
+            ui: UiSettings::default(),
+            secret: None,
+            relay_key: String::new(),
+            peers: String::new(),
+        }
+    }
+
+    #[test]
+    fn 取り込んだ_lan_の相手は画面の反映を経ても残る() {
+        let mut draft = draft("");
+
+        let result = draft.import(
+            r#"{"lan_peers": ["192.0.2.1:50001", "pc-b.example.com"]}"#,
+            &[],
+            0,
+        );
+        draft.normalize();
+
+        assert_eq!(result, Ok(None));
+        assert_eq!(
+            draft.settings.lan_peers,
+            ["192.0.2.1:50001", "pc-b.example.com"]
+        );
+    }
+
+    #[test]
+    fn 確認した変化と同じなら取り込む() {
+        let text = r#"{"relay_url": "https://other.example.net"}"#;
+        let mut draft = draft("https://relay.example.com");
+        let confirmed = draft.import(text, &[], 0).unwrap().unwrap();
+
+        let result = draft.import(text, &confirmed, 0);
+
+        assert_eq!(result, Ok(None));
+        assert_eq!(draft.settings.relay_url, "https://other.example.net");
+    }
+
+    #[test]
+    fn 確認した後に変化の内容が変われば取り込まずに確認し直す() {
+        let text = r#"{"relay_url": "https://other.example.net", "notify": true,
+            "lan_peers": ["192.0.2.1:50001"], "history_limit": 10}"#;
+        let mut draft = draft("https://relay.example.com");
+        draft.settings.history_limit = 30;
+        let confirmed = draft.import(text, &[], 11).unwrap().unwrap();
+        draft.settings.relay_url = "https://changed.example.org".into();
+        let before = draft.clone();
+
+        let result = draft.import(text, &confirmed, 11);
+
+        assert_eq!(
+            result,
+            Ok(Some(vec![
+                "中継の接続先: https://changed.example.org\n\
+                 → https://other.example.net\n\
+                 アクセスキーも新しい接続先へ送られます"
+                    .into(),
+                "履歴の上限が 30 件から 10 件になり、古い項目を消します".into(),
+            ]))
+        );
+        assert!(draft == before, "取り込み前の値から変わっている");
+    }
 }
