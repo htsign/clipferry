@@ -54,7 +54,21 @@ class PureTest {
         assertFailsWith<IllegalArgumentException> { Pairing.fromLink("https://example.com") }
         assertFailsWith<IllegalArgumentException> { Pairing.fromLink("clipferry://pair?v=1&s=AAAA") }
         assertFailsWith<IllegalArgumentException> { relayBase("http://example.com") }
+        val portZero = assertFailsWith<IllegalArgumentException> { relayBase("https://relay.example.com:0") }
+        assertEquals("中継の URL が正しくありません", portZero.message)
         assertEquals("https://a.workers.dev", relayBase(" a.workers.dev/ "))
+    }
+
+    @Test
+    fun `中継の URL の書き方が違っても、書かれた所へ接続する`() {
+        for ((case, url, want) in listOf(
+            Triple("符号化されたパス", "https://relay.example.com/a%3Fb", "https://relay.example.com/a%3Fb"),
+            Triple("スキームに大文字がある", "HTTPS://relay.example.com", "https://relay.example.com"),
+            Triple("日本語のホスト", "https://中継.example", "https://xn--fiqz96i.example"),
+            Triple("パスワードに @ がある", "https://user:p@ss@relay.example.com", "https://relay.example.com"),
+        )) {
+            assertEquals(want, relayBase(url), case)
+        }
     }
 
     @Test
@@ -69,6 +83,9 @@ class PureTest {
             Triple("クエリとフラグメントが付いている", "https://relay.example.com?a=1#b", "https://relay.example.com"),
             Triple("既定でないポート", "https://relay.example.com:8443", "https://relay.example.com:8443"),
             Triple("大文字のあるパス", "https://relay.example.com/Sub", "https://relay.example.com/Sub"),
+            Triple("パスに .. がある", "https://relay.example.com/a/../b", "https://relay.example.com/b"),
+            Triple("符号化していない日本語のパス", "https://relay.example.com/経路", "https://relay.example.com/%E7%B5%8C%E8%B7%AF"),
+            Triple("省略していない IPv6", "https://[2001:db8:0:0::1]", "https://[2001:db8::1]"),
             Triple("https と同じ相手に繋がる wss", "wss://relay.example.com", "wss://relay.example.com"),
             Triple("URL として読めない", " relay example.com ", "relay example.com"),
         )) {

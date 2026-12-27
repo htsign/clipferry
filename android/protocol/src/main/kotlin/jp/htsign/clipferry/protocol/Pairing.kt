@@ -1,10 +1,10 @@
 package jp.htsign.clipferry.protocol
 
-import java.net.URI
-import java.net.URISyntaxException
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Base64
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** 端末間で共有する情報。リンクの文字列または QR コードで受け渡す */
 class Pairing(val secret: ByteArray, val relayUrl: String = "", val relayKey: String = "") {
@@ -37,42 +37,35 @@ class Pairing(val secret: ByteArray, val relayUrl: String = "", val relayKey: St
 
 /** 中継の URL を接続用に直す。暗号化しない接続はテスト用に localhost だけ認める */
 fun relayBase(url: String): String {
-    val s = url.trim().let { if ("://" in it) it else "https://$it" }
-    val u = try {
-        URI(s)
-    } catch (_: URISyntaxException) {
-        throw IllegalArgumentException("中継の URL が正しくありません")
-    }
-    require(!u.host.isNullOrEmpty()) { "中継の URL が正しくありません" }
+    val (scheme, u) = requireNotNull(parseRelayUrl(url)) { "中継の URL が正しくありません" }
     val local = u.host == "localhost" || u.host == "127.0.0.1"
-    val scheme = when (u.scheme) {
-        "https", "wss" -> "https"
-        "http", "ws" -> if (local) "http" else null
-        else -> null
+    require(scheme == "https" || scheme == "wss" || (local && (scheme == "http" || scheme == "ws"))) {
+        "中継の URL は https で始めてください"
     }
-    requireNotNull(scheme) { "中継の URL は https で始めてください" }
-    val port = if (u.port > 0) ":${u.port}" else ""
-    return "$scheme://${u.host}$port${u.path.orEmpty().trimEnd('/')}"
+    return u.withoutCredentials(u.scheme)
 }
 
 /**
  * 中継の URL が指す接続先を、認証情報、クエリ、フラグメントを除いて返す。読めなければ前後の空白だけを除いて返す
  * `https` と `wss` のように同じ相手に繋がる組でも、スキームが違えば別の文字列を返す
  */
-internal fun relayDestination(url: String): String {
-    val s = url.trim()
-    val u = try {
-        URI(if ("://" in s) s else "https://$s")
-    } catch (_: URISyntaxException) {
-        return s
-    }
-    val scheme = u.scheme?.lowercase() ?: return s
-    val host = u.host?.lowercase() ?: return s
-    val defaultPort = when (scheme) {
-        "https", "wss" -> 443
-        "http", "ws" -> 80
-        else -> -1
-    }
-    val port = if (u.port == -1 || u.port == defaultPort) "" else ":${u.port}"
-    return "$scheme://$host$port${u.rawPath.trimEnd('/')}"
+internal fun relayDestination(url: String): String =
+    parseRelayUrl(url)?.let { (scheme, u) -> u.withoutCredentials(scheme) } ?: url.trim()
+
+/**
+ * 書かれたスキーム（小文字）と、`http` と `ws` は `http`、他は `https` に置き換えて読んだ URL を返す
+ * スキームが無ければ `https` を補い、読めなければ null
+ */
+private fun parseRelayUrl(url: String): Pair<String, HttpUrl>? {
+    val s = url.trim().let { if ("://" in it) it else "https://$it" }
+    val scheme = s.substringBefore("://").lowercase()
+    // クエリ等の中の `://` は、スキームの区切りではない
+    if (!scheme.matches(Regex("[a-z][a-z0-9+.-]*"))) return null
+    val http = if (scheme == "http" || scheme == "ws") "http" else "https"
+    return "$http://${s.substringAfter("://")}".toHttpUrlOrNull()?.let { scheme to it }
+}
+
+private fun HttpUrl.withoutCredentials(scheme: String): String {
+    val u = newBuilder().username("").password("").query(null).fragment(null).build()
+    return "$scheme://${u.toString().substringAfter("://").trimEnd('/')}"
 }
