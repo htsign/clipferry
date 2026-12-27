@@ -39,7 +39,7 @@ class Pairing(val secret: ByteArray, val relayUrl: String = "", val relayKey: St
 fun relayBase(url: String): String {
     val (scheme, u) = requireNotNull(parseRelayUrl(url)) { "中継の URL が正しくありません" }
     val local = u.host == "localhost" || u.host == "127.0.0.1"
-    require(scheme == "https" || scheme == "wss" || (local && (scheme == "http" || scheme == "ws"))) {
+    require(scheme == "https" || (local && scheme == "http")) {
         "中継の URL は https で始めてください"
     }
     return u.withoutCredentials(u.scheme)
@@ -47,21 +47,27 @@ fun relayBase(url: String): String {
 
 /**
  * 中継の URL が指す接続先を、認証情報、クエリ、フラグメントを除いて返す。読めなければ前後の空白だけを除いて返す
- * `https` と `wss` のように同じ相手に繋がる組でも、スキームが違えば別の文字列を返す
+ * `wss` は `https` に、`ws` は `http` に揃える。どちらも繋がる相手は同じになる
  */
 internal fun relayDestination(url: String): String =
     parseRelayUrl(url)?.let { (scheme, u) -> u.withoutCredentials(scheme) } ?: url.trim()
 
 /**
- * 書かれたスキーム（小文字）と、`http` と `ws` は `http`、他は `https` に置き換えて読んだ URL を返す
+ * スキーム（小文字にし、`wss` は `https`、`ws` は `http` に揃える）と、読んだ URL を返す
+ * `HttpUrl` は `http` と `https` しか読めないため、`http` 以外のスキームは `https` に置き換えて読む
  * スキームが無ければ `https` を補い、読めなければ null
  */
 private fun parseRelayUrl(url: String): Pair<String, HttpUrl>? {
     val s = url.trim().let { if ("://" in it) it else "https://$it" }
-    val scheme = s.substringBefore("://").lowercase()
+    val written = s.substringBefore("://").lowercase()
     // クエリ等の中の `://` は、スキームの区切りではない
-    if (!scheme.matches(Regex("[a-z][a-z0-9+.-]*"))) return null
-    val http = if (scheme == "http" || scheme == "ws") "http" else "https"
+    if (!written.matches(Regex("[a-z][a-z0-9+.-]*"))) return null
+    val scheme = when (written) {
+        "wss" -> "https"
+        "ws" -> "http"
+        else -> written
+    }
+    val http = if (scheme == "http") "http" else "https"
     return "$http://${s.substringAfter("://")}".toHttpUrlOrNull()?.let { scheme to it }
 }
 

@@ -66,6 +66,8 @@ class PureTest {
             Triple("スキームに大文字がある", "HTTPS://relay.example.com", "https://relay.example.com"),
             Triple("日本語のホスト", "https://中継.example", "https://xn--fiqz96i.example"),
             Triple("パスワードに @ がある", "https://user:p@ss@relay.example.com", "https://relay.example.com"),
+            Triple("WebSocket のスキーム", "wss://relay.example.com", "https://relay.example.com"),
+            Triple("ローカルの平文の WebSocket", "ws://localhost:8787", "http://localhost:8787"),
         )) {
             assertEquals(want, relayBase(url), case)
         }
@@ -86,7 +88,8 @@ class PureTest {
             Triple("パスに .. がある", "https://relay.example.com/a/../b", "https://relay.example.com/b"),
             Triple("符号化していない日本語のパス", "https://relay.example.com/経路", "https://relay.example.com/%E7%B5%8C%E8%B7%AF"),
             Triple("省略していない IPv6", "https://[2001:db8:0:0::1]", "https://[2001:db8::1]"),
-            Triple("https と同じ相手に繋がる wss", "wss://relay.example.com", "wss://relay.example.com"),
+            Triple("https と同じ相手に繋がる wss", "wss://relay.example.com", "https://relay.example.com"),
+            Triple("http と同じ相手に繋がる ws", "ws://localhost:8787", "http://localhost:8787"),
             Triple("URL として読めない", " relay example.com ", "relay example.com"),
         )) {
             assertEquals(want, relayDestination(url), case)
