@@ -2,7 +2,7 @@
 
 use crate::config::{Hotkey, Theme, UiSettings};
 use clipferry_core::Settings;
-use clipferry_core::pairing::strip_relay_credentials;
+use clipferry_core::pairing::{relay_ws_base, strip_relay_credentials};
 use serde::{Deserialize, Serialize};
 
 /// ファイルに書く項目
@@ -46,7 +46,8 @@ struct Shared {
 }
 
 /// 端末間で共有してよい項目だけを JSON にする
-/// 中継の URL は `strip_relay_credentials` で認証情報を含み得る部分を除いて書き、`None` なら `relay_url` の項目を書き出さない
+/// 中継の URL は `strip_relay_credentials` で認証情報を含み得る部分を除いて書く
+/// 除いた結果が `None` か、`relay_ws_base` が認めない URL なら `relay_url` の項目を書き出さない
 pub fn export(settings: &Settings, ui: &UiSettings) -> String {
     let shared = Shared {
         theme: Some(ui.theme),
@@ -65,7 +66,8 @@ pub fn export(settings: &Settings, ui: &UiSettings) -> String {
         lan_port: Some(settings.lan_port),
         lan_peers: Some(settings.lan_peers.clone()),
         relay_enabled: Some(settings.relay_enabled),
-        relay_url: strip_relay_credentials(&settings.relay_url),
+        relay_url: strip_relay_credentials(&settings.relay_url)
+            .filter(|url| relay_ws_base(url).is_ok()),
     };
     serde_json::to_string_pretty(&shared).expect("書き出しは失敗しない")
 }
@@ -80,6 +82,11 @@ pub fn import(text: &str, settings: &mut Settings, ui: &mut UiSettings) -> Resul
     }
     if shared.hotkey.is_some_and(|k| !k.is_valid()) {
         return Err("ファイルのホットキーは使えません".into());
+    }
+    if let Some(url) = &shared.relay_url
+        && !url.trim().is_empty()
+    {
+        relay_ws_base(url).map_err(|e| format!("ファイルの{e}"))?;
     }
     // 項目を足したときに反映の漏れがコンパイルエラーになるよう、`..` を使わずに分解する
     let Shared {
@@ -209,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn 中継の_url_は認証情報を除いて書き出す() {
+    fn 中継の_url_は使えるものだけを認証情報を除いて書き出す() {
         for (case, url, want) in [
             (
                 "直す所が無い",
@@ -252,6 +259,7 @@ mod tests {
                 None,
             ),
             ("URL として読めない", "https://user:pass@", None),
+            ("接続側が認めない", "http://relay.example.com", None),
             ("空", "", None),
         ] {
             let settings = Settings {
@@ -340,6 +348,16 @@ mod tests {
     }
 
     #[test]
+    fn 中継の_url_が空白だけのファイルも取り込める() {
+        let (mut settings, mut ui) = customized();
+
+        let result = import(r#"{"relay_url": " "}"#, &mut settings, &mut ui);
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(settings.relay_url, " ");
+    }
+
+    #[test]
     fn 使えないファイルは拒み今の設定を変えない() {
         for (case, text) in [
             ("JSON として読めない", r#"{"max_mb": 60"#),
@@ -351,6 +369,10 @@ mod tests {
                 "使えないホットキーが混ざっている",
                 r#"{"max_mb": 60, "notify": false, "hotkey":
                     {"enabled": true, "ctrl": false, "alt": false, "shift": true, "win": false, "key": "V"}}"#,
+            ),
+            (
+                "使えない中継の URL が混ざっている",
+                r#"{"max_mb": 60, "notify": false, "relay_url": "http://relay.example.com"}"#,
             ),
             (
                 "知っている項目が無い",
