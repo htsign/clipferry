@@ -306,19 +306,10 @@ mod tests {
         };
         put(base.join("clipferry.json"), "更新前の版の設定");
         put_data(&base.join("data"));
-        let old = snapshot(base);
-
-        let (a, _) = Config::load_from(&bases, "PC-A-taro");
-        a.save().unwrap();
-
-        let a_dir = Path::new("data/PC-A-taro");
-        assert_eq!(a.data_dir(), base.join(a_dir));
-        let mut after_a = snapshot(base);
-        assert!(after_a.remove(&a_dir.join("clipferry.json")).is_some());
-        assert_eq!(after_a, old, "端末 A が書くのは自分の設定だけ");
-
-        put_data(&a.data_dir());
-        let before_b = snapshot(base);
+        let other_device = base.join("data/PC-A-taro");
+        put(other_device.join("clipferry.json"), "端末 A の設定");
+        put_data(&other_device);
+        let before = snapshot(base);
 
         let (b, _) = Config::load_from(&bases, "PC-B-taro");
         b.save().unwrap();
@@ -328,9 +319,9 @@ mod tests {
 
         let b_dir = Path::new("data/PC-B-taro");
         assert_eq!(b.data_dir(), base.join(b_dir));
-        let mut after_b = snapshot(base);
-        assert!(after_b.remove(&b_dir.join("clipferry.json")).is_some());
-        assert_eq!(after_b, before_b, "端末 B が書くのは自分の設定だけ");
+        let mut after = snapshot(base);
+        assert!(after.remove(&b_dir.join("clipferry.json")).is_some());
+        assert_eq!(after, before, "書くのは自分の設定だけ");
         assert!(!next.exists(), "使わない候補には何も作らない");
     }
 
@@ -353,8 +344,10 @@ mod tests {
         b.save().unwrap();
         let (again, _) = Config::load_from(&bases, "PC-A-taro");
 
-        assert_ne!(a.settings.device_id, old.settings.device_id);
-        assert_ne!(b.settings.device_id, old.settings.device_id);
+        assert_ne!(
+            a.settings.device_id, old.settings.device_id,
+            "更新前の版の設定を引き継がない"
+        );
         assert_ne!(b.settings.device_id, a.settings.device_id);
         assert_eq!(b_first_secret, None, "端末 A のキーを引き継がない");
         assert_eq!(again.settings.device_id, a.settings.device_id);

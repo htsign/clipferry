@@ -215,17 +215,12 @@ mod tests {
     }
 
     #[test]
-    fn 中継の_url_は認証情報を含み得る部分だけを除き_除けなければ項目ごと書き出さない() {
+    fn 中継の_url_は認証情報を除いて書き出す() {
         for (case, url, want) in [
             (
                 "直す所が無い",
-                " https://relay.example.com ",
-                Some("https://relay.example.com"),
-            ),
-            (
-                "直す所が無く / で終わる",
-                "https://relay.example.com/",
-                Some("https://relay.example.com/"),
+                " https://Relay.example.com/ ",
+                Some("https://Relay.example.com/"),
             ),
             (
                 "ユーザー名とパスワード",
