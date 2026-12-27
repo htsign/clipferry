@@ -135,8 +135,7 @@ pub fn import(text: &str, settings: &mut Settings, ui: &mut UiSettings) -> Resul
 /// 変わらないか、`after` の接続先が空なら空を返す
 pub fn relay_change(before: &Settings, after: &Settings) -> Vec<String> {
     // 設定の文字列のままでは、改行や似た文字で別の接続先に見せかけられる
-    let [before, after] = [before, after]
-        .map(|s| relay_destination(&s.relay_url).unwrap_or_else(|| s.relay_url.trim().to_owned()));
+    let [before, after] = [before, after].map(|s| relay_destination(&s.relay_url));
     if after.is_empty() || after == before {
         return Vec::new();
     }

@@ -12,6 +12,8 @@ type Received = Arc<Mutex<Vec<(Arc<Clip>, bool)>>>;
 struct Node {
     engine: Engine,
     got: Received,
+    /// 最後に通知された中継の受信位置。通知が無ければ起動時の設定の値
+    relay_seq: Arc<Mutex<i64>>,
     _dir: tempfile::TempDir,
 }
 
@@ -33,22 +35,25 @@ fn node(name: &str, secret: [u8; 32], edit: impl FnOnce(&mut Settings)) -> Node 
     edit(&mut s);
     let got = Received::default();
     let g = got.clone();
+    let relay_seq = Arc::new(Mutex::new(s.relay_seq));
+    let seq = relay_seq.clone();
     let engine = Engine::start(
         s,
         Some(secret),
         "test-key".into(),
         dir.path().into(),
         random(),
-        move |e| {
-            if let Event::Received { clip, apply } = e {
-                g.lock().unwrap().push((clip, apply));
-            }
+        move |e| match e {
+            Event::Received { clip, apply } => g.lock().unwrap().push((clip, apply)),
+            Event::RelaySeq(n) => *seq.lock().unwrap() = n,
+            Event::Changed => {}
         },
     )
     .unwrap();
     Node {
         engine,
         got,
+        relay_seq,
         _dir: dir,
     }
 }
@@ -246,6 +251,31 @@ fn 繋がったときに最後のクリップを渡し_新しいコピーは上�
         !b.got.lock().unwrap()[0].1,
         "起動前のコピーなので履歴だけに入れる"
     );
+}
+
+#[test]
+fn 鍵が同じなら中継の接続先が変わったときだけ受信位置を最初に戻す() {
+    for (name, url, want) in [
+        ("表記だけが違う同じ接続先", "https://relay.example/", 7),
+        ("別の接続先", "https://other.example", -1),
+    ] {
+        let secret = random();
+        let a = node("A", secret, |s| {
+            (s.lan_enabled, s.relay_url, s.relay_seq) = (false, "https://relay.example".into(), 7)
+        });
+
+        a.engine.configure(
+            Settings {
+                lan_enabled: false,
+                relay_url: url.into(),
+                ..Settings::default()
+            },
+            Some(secret),
+            "test-key".into(),
+        );
+
+        assert_eq!(*a.relay_seq.lock().unwrap(), want, "{name}");
+    }
 }
 
 fn relay() -> Option<String> {

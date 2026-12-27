@@ -84,7 +84,7 @@ pub fn strip_relay_credentials(url: &str) -> Option<String> {
     if !s.contains("://") && u.path().contains('@') {
         return None;
     }
-    // 表記が変わると、取り込んだ端末で別の中継と見做され、受信位置が戻る
+    // 表記が変わると、取り込んだ端末が中継へ繋ぎ直す
     if u.username().is_empty()
         && u.password().is_none()
         && u.query().is_none()
@@ -98,9 +98,21 @@ pub fn strip_relay_credentials(url: &str) -> Option<String> {
 /// 中継の URL が実際に指す接続先を、ユーザー名、パスワード、クエリ、フラグメントを除いて返す
 /// スキームが無ければ `https://` を補い、末尾の `/` を付けない
 /// `https:/user:pass@…` のような書き間違いでパスに入った認証情報は残る
-/// URL として読めなければ `None`
-pub fn relay_destination(url: &str) -> Option<String> {
-    without_credentials(parse_relay_url(url).ok()?)
+/// URL として読めないか、認証情報を分けられなければ、前後の空白だけを除いて返す
+/// その場合は認証情報、クエリ、フラグメントが残る
+/// `wss` は `https` に、`ws` は `http` に揃える。どちらも繋がる相手は同じになる
+pub fn relay_destination(url: &str) -> String {
+    parse_relay_url(url)
+        .ok()
+        .and_then(|mut u| {
+            match u.scheme() {
+                "wss" => u.set_scheme("https").ok()?,
+                "ws" => u.set_scheme("http").ok()?,
+                _ => {}
+            }
+            without_credentials(u)
+        })
+        .unwrap_or_else(|| url.trim().to_owned())
 }
 
 fn without_credentials(mut u: Url) -> Option<String> {
@@ -146,5 +158,23 @@ mod tests {
             "ws"
         );
         assert!(relay_ws_base("http://example.com").is_err());
+    }
+
+    #[test]
+    fn 中継の接続先は_websocket_のスキームで書いても同じになる() {
+        for (case, url, want) in [
+            (
+                "https と同じ相手に繋がる wss",
+                "wss://relay.example.com",
+                "https://relay.example.com",
+            ),
+            (
+                "http と同じ相手に繋がる ws",
+                "ws://localhost:8787",
+                "http://localhost:8787",
+            ),
+        ] {
+            assert_eq!(relay_destination(url), want, "{case}");
+        }
     }
 }

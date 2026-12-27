@@ -54,7 +54,74 @@ class PureTest {
         assertFailsWith<IllegalArgumentException> { Pairing.fromLink("https://example.com") }
         assertFailsWith<IllegalArgumentException> { Pairing.fromLink("clipferry://pair?v=1&s=AAAA") }
         assertFailsWith<IllegalArgumentException> { relayBase("http://example.com") }
+        val portZero = assertFailsWith<IllegalArgumentException> { relayBase("https://relay.example.com:0") }
+        assertEquals("中継の URL が正しくありません", portZero.message)
         assertEquals("https://a.workers.dev", relayBase(" a.workers.dev/ "))
+    }
+
+    @Test
+    fun `中継の URL の書き方が違っても、書かれた所へ接続する`() {
+        for ((case, url, want) in listOf(
+            Triple("符号化されたパス", "https://relay.example.com/a%3Fb", "https://relay.example.com/a%3Fb"),
+            Triple("スキームに大文字がある", "HTTPS://relay.example.com", "https://relay.example.com"),
+            Triple("日本語のホスト", "https://中継.example", "https://xn--fiqz96i.example"),
+            Triple("パスワードに @ がある", "https://user:p@ss@relay.example.com", "https://relay.example.com"),
+            Triple("WebSocket のスキーム", "wss://relay.example.com", "https://relay.example.com"),
+            Triple("ローカルの平文の WebSocket", "ws://localhost:8787", "http://localhost:8787"),
+        )) {
+            assertEquals(want, relayBase(url), case)
+        }
+    }
+
+    @Test
+    fun `中継の接続先は書き方だけの違いなら同じで、指す先が違えば別になる`() {
+        for ((case, url, want) in listOf(
+            Triple("前後に空白がある", " https://relay.example.com\n", "https://relay.example.com"),
+            Triple("スキームが無い", "relay.example.com", "https://relay.example.com"),
+            Triple("末尾に / がある", "https://relay.example.com/", "https://relay.example.com"),
+            Triple("スキームとホストに大文字がある", "HTTPS://Relay.example.com", "https://relay.example.com"),
+            Triple("既定のポートを書いている", "https://relay.example.com:443", "https://relay.example.com"),
+            Triple("認証情報が付いている", "https://user:pass@relay.example.com", "https://relay.example.com"),
+            Triple("クエリとフラグメントが付いている", "https://relay.example.com?a=1#b", "https://relay.example.com"),
+            Triple("既定でないポート", "https://relay.example.com:8443", "https://relay.example.com:8443"),
+            Triple("大文字のあるパス", "https://relay.example.com/Sub", "https://relay.example.com/Sub"),
+            Triple("パスに .. がある", "https://relay.example.com/a/../b", "https://relay.example.com/b"),
+            Triple("符号化していない日本語のパス", "https://relay.example.com/経路", "https://relay.example.com/%E7%B5%8C%E8%B7%AF"),
+            Triple("省略していない IPv6", "https://[2001:db8:0:0::1]", "https://[2001:db8::1]"),
+            Triple("https と同じ相手に繋がる wss", "wss://relay.example.com", "https://relay.example.com"),
+            Triple("http と同じ相手に繋がる ws", "ws://localhost:8787", "http://localhost:8787"),
+            Triple("URL として読めない", " relay example.com ", "relay example.com"),
+        )) {
+            assertEquals(want, relayDestination(url), case)
+        }
+    }
+
+    private object Ignore : Listener {
+        override fun onReceived(clip: Clip, apply: Boolean) {}
+        override fun onRelaySeq(seq: Long) {}
+    }
+
+    @Test
+    fun `鍵が同じなら中継の接続先が変わったときだけ受信位置を最初に戻す`() {
+        for ((case, url, want) in listOf(
+            Triple("表記だけが違う同じ接続先", "https://relay.example/", 7L),
+            Triple("別の接続先", "https://other.example", -1L),
+        )) {
+            val dir = Files.createTempDirectory("e").toFile()
+            try {
+                val s = Settings(lanEnabled = false, relayUrl = "https://relay.example")
+                val engine = Engine(dir, s, Keys(ByteArray(32)), "", ByteArray(32), 7, Ignore)
+                try {
+                    engine.configure(s.copy(relayUrl = url), Keys(ByteArray(32)), "")
+
+                    assertEquals(want, engine.relaySeq, case)
+                } finally {
+                    engine.close()
+                }
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
     }
 
     @Test

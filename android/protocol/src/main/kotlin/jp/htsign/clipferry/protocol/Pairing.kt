@@ -1,10 +1,10 @@
 package jp.htsign.clipferry.protocol
 
-import java.net.URI
-import java.net.URISyntaxException
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Base64
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** 端末間で共有する情報。リンクの文字列または QR コードで受け渡す */
 class Pairing(val secret: ByteArray, val relayUrl: String = "", val relayKey: String = "") {
@@ -37,20 +37,41 @@ class Pairing(val secret: ByteArray, val relayUrl: String = "", val relayKey: St
 
 /** 中継の URL を接続用に直す。暗号化しない接続はテスト用に localhost だけ認める */
 fun relayBase(url: String): String {
-    val s = url.trim().let { if ("://" in it) it else "https://$it" }
-    val u = try {
-        URI(s)
-    } catch (_: URISyntaxException) {
-        throw IllegalArgumentException("中継の URL が正しくありません")
-    }
-    require(!u.host.isNullOrEmpty()) { "中継の URL が正しくありません" }
+    val (scheme, u) = requireNotNull(parseRelayUrl(url)) { "中継の URL が正しくありません" }
     val local = u.host == "localhost" || u.host == "127.0.0.1"
-    val scheme = when (u.scheme) {
-        "https", "wss" -> "https"
-        "http", "ws" -> if (local) "http" else null
-        else -> null
+    require(scheme == "https" || (local && scheme == "http")) {
+        "中継の URL は https で始めてください"
     }
-    requireNotNull(scheme) { "中継の URL は https で始めてください" }
-    val port = if (u.port > 0) ":${u.port}" else ""
-    return "$scheme://${u.host}$port${u.path.orEmpty().trimEnd('/')}"
+    return u.withoutCredentials(u.scheme)
+}
+
+/**
+ * 中継の URL が指す接続先を、認証情報、クエリ、フラグメントを除いて返す。読めなければ前後の空白だけを除いて返す
+ * `wss` は `https` に、`ws` は `http` に揃える。どちらも繋がる相手は同じになる
+ */
+internal fun relayDestination(url: String): String =
+    parseRelayUrl(url)?.let { (scheme, u) -> u.withoutCredentials(scheme) } ?: url.trim()
+
+/**
+ * スキーム（小文字にし、`wss` は `https`、`ws` は `http` に揃える）と、読んだ URL を返す
+ * `HttpUrl` は `http` と `https` しか読めないため、`http` 以外のスキームは `https` に置き換えて読む
+ * スキームが無ければ `https` を補い、読めなければ null
+ */
+private fun parseRelayUrl(url: String): Pair<String, HttpUrl>? {
+    val s = url.trim().let { if ("://" in it) it else "https://$it" }
+    val written = s.substringBefore("://").lowercase()
+    // クエリ等の中の `://` は、スキームの区切りではない
+    if (!written.matches(Regex("[a-z][a-z0-9+.-]*"))) return null
+    val scheme = when (written) {
+        "wss" -> "https"
+        "ws" -> "http"
+        else -> written
+    }
+    val http = if (scheme == "http") "http" else "https"
+    return "$http://${s.substringAfter("://")}".toHttpUrlOrNull()?.let { scheme to it }
+}
+
+private fun HttpUrl.withoutCredentials(scheme: String): String {
+    val u = newBuilder().username("").password("").query(null).fragment(null).build()
+    return "$scheme://${u.toString().substringAfter("://").trimEnd('/')}"
 }
