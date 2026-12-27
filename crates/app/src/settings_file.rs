@@ -1,7 +1,7 @@
 //! 設定を別の端末へ移すためのファイル
 
 use crate::config::{Hotkey, Theme, UiSettings};
-use clipferry_core::pairing::{relay_ws_base, strip_relay_credentials};
+use clipferry_core::pairing::{relay_destination, relay_ws_base, strip_relay_credentials};
 use clipferry_core::{Id, Settings};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -129,6 +129,21 @@ pub fn import(text: &str, settings: &mut Settings, ui: &mut UiSettings) -> Resul
     overwrite(&mut settings.relay_enabled, relay_enabled);
     overwrite(&mut settings.relay_url, relay_url);
     Ok(())
+}
+
+/// `before` の設定を `after` に変える前に、利用者の確認が要る変化の説明を返す
+/// 空なら確認は要らない
+pub fn changes_to_confirm(before: &Settings, after: &Settings) -> Vec<String> {
+    // 設定の文字列のままでは、改行や似た文字で別の接続先に見せかけられる
+    let [before, after] = [before, after]
+        .map(|s| relay_destination(&s.relay_url).unwrap_or_else(|| s.relay_url.trim().to_owned()));
+    if after.is_empty() || after == before {
+        return Vec::new();
+    }
+    let before = if before.is_empty() { "なし" } else { &before };
+    vec![format!(
+        "中継の接続先: {before}\n→ {after}\nアクセスキーも新しい接続先へ送られます"
+    )]
 }
 
 /// `path` のファイルを `write` が書いた内容に丸ごと置き換える
@@ -414,6 +429,78 @@ mod tests {
             assert!(result.is_err(), "{case}");
             assert_eq!(settings, before, "{case}");
             assert_eq!(ui, before_ui, "{case}");
+        }
+    }
+
+    #[test]
+    fn 中継の接続先が変わるときだけ確認が要る() {
+        for (case, before, after, want) in [
+            (
+                "別の接続先に変わる",
+                "https://relay.example.com",
+                "https://other.example.net",
+                vec![
+                    "中継の接続先: https://relay.example.com\n\
+                     → https://other.example.net\n\
+                     アクセスキーも新しい接続先へ送られます",
+                ],
+            ),
+            (
+                "取り込み前が空",
+                "",
+                "https://other.example.net",
+                vec![
+                    "中継の接続先: なし\n\
+                     → https://other.example.net\n\
+                     アクセスキーも新しい接続先へ送られます",
+                ],
+            ),
+            (
+                "取り込み前が URL として読めない",
+                " relay example.com ",
+                "https://other.example.net",
+                vec![
+                    "中継の接続先: relay example.com\n\
+                     → https://other.example.net\n\
+                     アクセスキーも新しい接続先へ送られます",
+                ],
+            ),
+            (
+                "認証情報が付いている",
+                "https://user:pass@relay.example.com",
+                "https://relay.example.com@other.example.net",
+                vec![
+                    "中継の接続先: https://relay.example.com\n\
+                     → https://other.example.net\n\
+                     アクセスキーも新しい接続先へ送られます",
+                ],
+            ),
+            (
+                "改行で今の接続先に見せかけている",
+                "https://relay.example.com",
+                "https://relay.example.com\n\n\n.evil.example.net",
+                vec![
+                    "中継の接続先: https://relay.example.com\n\
+                     → https://relay.example.com.evil.example.net\n\
+                     アクセスキーも新しい接続先へ送られます",
+                ],
+            ),
+            (
+                "同じ接続先の書き方だけが違う",
+                "https://user:pass@relay.example.com",
+                " Relay.example.com/ ",
+                vec![],
+            ),
+            ("取り込み後が空", "https://relay.example.com", " ", vec![]),
+        ] {
+            let [before, after] = [before, after].map(|url| Settings {
+                relay_url: url.into(),
+                ..Settings::default()
+            });
+
+            let changes = changes_to_confirm(&before, &after);
+
+            assert_eq!(changes, want, "{case}");
         }
     }
 

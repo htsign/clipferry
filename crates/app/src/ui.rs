@@ -80,11 +80,19 @@ impl Draft {
         }
     }
 
-    fn import(&mut self, text: &str) -> Result<(), String> {
-        settings_file::import(text, &mut self.settings, &mut self.ui)?;
+    /// 確認が要る変化の一覧が `confirmed` と違えば、何も変えずにその一覧を返す
+    fn import(&mut self, text: &str, confirmed: &[String]) -> Result<Option<Vec<String>>, String> {
+        let mut next = self.clone();
+        settings_file::import(text, &mut next.settings, &mut next.ui)?;
         // normalize は peers から lan_peers を作り直す
-        self.peers = self.settings.lan_peers.join("\n");
-        Ok(())
+        next.peers = next.settings.lan_peers.join("\n");
+        let changes = settings_file::changes_to_confirm(&self.settings, &next.settings);
+        // 保留中に画面で設定を変えると一覧が変わるので、その場合は確認し直す
+        if !changes.is_empty() && changes != confirmed {
+            return Ok(Some(changes));
+        }
+        *self = next;
+        Ok(None)
     }
 
     /// 入力中の値を、反映する形に直す
@@ -152,6 +160,10 @@ struct Window {
     file_task: Option<Receiver<FileResult>>,
     /// 直前のエクスポートかインポートの結果
     file_result: Option<Result<&'static str, String>>,
+    /// 確認を待っているインポートの、ファイルの中身と画面に出した変化の一覧
+    pending_import: Option<(String, Vec<String>)>,
+    /// 出した確認が見える位置まで、次の描画でスクロールする
+    reveal_pending: bool,
     tab: Tab,
     query: String,
     selected: usize,
@@ -306,6 +318,8 @@ impl Window {
             hwnd,
             file_task: None,
             file_result: None,
+            pending_import: None,
+            reveal_pending: false,
             query: String::new(),
             selected: 0,
             scroll: false,
@@ -358,6 +372,7 @@ impl Window {
     fn start_file_task(&mut self, ctx: &egui::Context, export: bool) {
         self.sync(ctx, true);
         self.file_result = None;
+        self.pending_import = None;
         let text = export.then(|| settings_file::export(&self.draft.settings, &self.draft.ui));
         let (tx, rx) = channel();
         let (ctx, hwnd) = (ctx.clone(), self.hwnd);
@@ -383,17 +398,32 @@ impl Window {
         self.file_result = match result {
             Ok(None) => None,
             Ok(Some(FileOutcome::Exported)) => Some(Ok("エクスポートしました")),
-            Ok(Some(FileOutcome::Read(text))) => Some(self.import(ctx, &text)),
+            Ok(Some(FileOutcome::Read(text))) => self.import(ctx, text, &[]),
             Err(e) => Some(Err(e)),
         };
     }
 
-    fn import(&mut self, ctx: &egui::Context, text: &str) -> Result<&'static str, String> {
+    /// 確認が要る変化があり、その一覧が `confirmed` と違えば、取り込まずに保留して `None` を返す
+    fn import(
+        &mut self,
+        ctx: &egui::Context,
+        text: String,
+        confirmed: &[String],
+    ) -> Option<Result<&'static str, String>> {
         // 開いている間の変更（トレイの一時停止など）を、古い値で上書きしないようにする
         self.sync(ctx, true);
-        self.draft.import(text)?;
-        self.sync(ctx, true);
-        Ok("インポートしました")
+        match self.draft.import(&text, confirmed) {
+            Err(e) => Some(Err(e)),
+            Ok(Some(changes)) => {
+                self.pending_import = Some((text, changes));
+                self.reveal_pending = true;
+                None
+            }
+            Ok(None) => {
+                self.sync(ctx, true);
+                Some(Ok("インポートしました"))
+            }
+        }
     }
 
     fn pick(&mut self, ctx: &egui::Context, id: Id) {
@@ -1163,6 +1193,8 @@ impl Window {
             });
         });
         let mut export = None;
+        // 保留中のインポートへの答え。取り込むなら true
+        let mut answer = None;
         section(ui, "設定の移行", p, |ui| {
             ui.add_enabled_ui(self.file_task.is_none(), |ui| {
                 ui.horizontal(|ui| {
@@ -1174,6 +1206,34 @@ impl Window {
                     }
                 });
             });
+            if let Some((_, changes)) = &self.pending_import {
+                let confirm = ui.scope(|ui| {
+                    note(ui, "インポートすると、次のように変わります", p.bad);
+                    for c in changes {
+                        ui.horizontal_top(|ui| {
+                            note(ui, "・", p.bad);
+                            // 列に分けて、折り返した行と 2 行目以降の字下げを揃える
+                            ui.vertical(|ui| {
+                                for line in c.lines() {
+                                    note(ui, line, p.bad);
+                                }
+                            });
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("取り込む").color(p.bad)).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button("やめる").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+                // 毎フレーム行うと、利用者がスクロールできなくなる
+                if std::mem::take(&mut self.reveal_pending) {
+                    confirm.response.scroll_to_me(None);
+                }
+            }
             match &self.file_result {
                 Some(Ok(message)) => note(ui, message, p.ok),
                 Some(Err(e)) => note(ui, e, p.bad),
@@ -1184,6 +1244,13 @@ impl Window {
                 "設定をファイルにして他の PC と揃えます。端末の名前、送る・受け取るの切り替え、記録しない指定のあるコピーを無視する設定、Windows の起動時に常駐を始める設定、ペアリングキー、アクセスキーは含まれません",
             );
         });
+        if let Some(answer) = answer
+            && let Some((text, changes)) = self.pending_import.take()
+            && answer
+        {
+            let ctx = ui.ctx().clone();
+            self.file_result = self.import(&ctx, text, &changes);
+        }
         if let Some(export) = export {
             let ctx = ui.ctx().clone();
             self.start_file_task(&ctx, export);
@@ -1265,23 +1332,68 @@ fn qr(s: &str) -> Option<egui::ColorImage> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn 取り込んだ_lan_の相手は画面の反映を経ても残る() {
-        let mut draft = Draft {
-            settings: Settings::default(),
+    fn draft(relay_url: &str) -> Draft {
+        Draft {
+            settings: Settings {
+                relay_url: relay_url.into(),
+                ..Settings::default()
+            },
             ui: UiSettings::default(),
             secret: None,
             relay_key: String::new(),
             peers: String::new(),
-        };
+        }
+    }
 
-        let result = draft.import(r#"{"lan_peers": ["192.0.2.1:50001", "pc-b.example.com"]}"#);
+    #[test]
+    fn 取り込んだ_lan_の相手は画面の反映を経ても残る() {
+        let mut draft = draft("");
+
+        let result = draft.import(
+            r#"{"lan_peers": ["192.0.2.1:50001", "pc-b.example.com"]}"#,
+            &[],
+        );
         draft.normalize();
 
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Ok(None));
         assert_eq!(
             draft.settings.lan_peers,
             ["192.0.2.1:50001", "pc-b.example.com"]
         );
+    }
+
+    #[test]
+    fn 確認した変化と同じなら取り込む() {
+        let text = r#"{"relay_url": "https://other.example.net"}"#;
+        let mut draft = draft("https://relay.example.com");
+        let confirmed = draft.import(text, &[]).unwrap().unwrap();
+
+        let result = draft.import(text, &confirmed);
+
+        assert_eq!(result, Ok(None));
+        assert_eq!(draft.settings.relay_url, "https://other.example.net");
+    }
+
+    #[test]
+    fn 確認した後に変化の内容が変われば取り込まずに確認し直す() {
+        let text = r#"{"relay_url": "https://other.example.net", "notify": true,
+            "lan_peers": ["192.0.2.1:50001"]}"#;
+        let mut draft = draft("https://relay.example.com");
+        let confirmed = draft.import(text, &[]).unwrap().unwrap();
+        draft.settings.relay_url = "https://changed.example.org".into();
+        let before = draft.clone();
+
+        let result = draft.import(text, &confirmed);
+
+        assert_eq!(
+            result,
+            Ok(Some(vec![
+                "中継の接続先: https://changed.example.org\n\
+                 → https://other.example.net\n\
+                 アクセスキーも新しい接続先へ送られます"
+                    .into()
+            ]))
+        );
+        assert!(draft == before, "取り込み前の値から変わっている");
     }
 }

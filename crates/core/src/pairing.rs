@@ -79,7 +79,7 @@ pub fn relay_ws_base(url: &str) -> Result<Url, String> {
 /// URL として読めないか、認証情報を分けられなければ `None`
 pub fn strip_relay_credentials(url: &str) -> Option<String> {
     let s = url.trim();
-    let mut u = parse_relay_url(s).ok()?;
+    let u = parse_relay_url(s).ok()?;
     // `https:/user:pass@…` のような書き間違いでは、認証情報がパスに入る
     if !s.contains("://") && u.path().contains('@') {
         return None;
@@ -92,6 +92,18 @@ pub fn strip_relay_credentials(url: &str) -> Option<String> {
     {
         return Some(s.to_owned());
     }
+    without_credentials(u)
+}
+
+/// 中継の URL が実際に指す接続先を、ユーザー名、パスワード、クエリ、フラグメントを除いて返す
+/// スキームが無ければ `https://` を補い、末尾の `/` を付けない
+/// `https:/user:pass@…` のような書き間違いでパスに入った認証情報は残る
+/// URL として読めなければ `None`
+pub fn relay_destination(url: &str) -> Option<String> {
+    without_credentials(parse_relay_url(url).ok()?)
+}
+
+fn without_credentials(mut u: Url) -> Option<String> {
     u.set_username("").ok()?;
     u.set_password(None).ok()?;
     u.set_query(None);
