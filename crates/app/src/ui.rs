@@ -55,7 +55,9 @@ pub fn run(app: &Arc<App>) -> eframe::Result {
         options,
         Box::new(move |cc| {
             let hwnd = adopt_window(cc);
-            Ok(Box::new(Window::new(app, &cc.egui_ctx, hwnd)))
+            let window = Window::new(app.clone(), &cc.egui_ctx, hwnd);
+            app.refresh_vault_in_background();
+            Ok(Box::new(window))
         }),
     )
 }
@@ -1039,7 +1041,10 @@ impl Window {
 
     fn settings(&mut self, ui: &mut egui::Ui, snap: &Snapshot, p: &Palette) {
         let hotkey_error = lock(&self.app.hotkey_error).clone();
-        let unsaved = lock(&self.app.config).unsaved_notice();
+        let vault_error = lock(&self.app.vault_error).clone();
+        let unsaved = lock(&self.app.config)
+            .unsaved_notice()
+            .map(|text| vault_error.unwrap_or(text));
         let d = &mut self.draft;
         if let Some(text) = &unsaved {
             section(ui, "キーの保管", p, |ui| note(ui, text, p.bad));

@@ -1,14 +1,15 @@
 //! 画面・トレイ・クリップボード監視・通信を繋ぐ部分
 
-use crate::config::{Config, UiSettings};
+use crate::config::{Config, Forget, Opener, UiSettings, open_unprotected};
 use crate::platform::{self, RawClip, SetClip};
 use clipferry_core::clip::Content;
 use clipferry_core::engine::lock;
 use clipferry_core::{Clip, Engine, Event, Id, Kind, Payload, Settings};
 use eframe::egui;
 use image::ImageResult;
+use std::cell::Cell;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 
 /// メインスレッド（画面）への指示
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -32,6 +33,13 @@ pub struct App {
     /// 開いているウィンドウ
     pub ctx: Mutex<Option<egui::Context>>,
     pub hotkey_error: Mutex<Option<String>>,
+    /// 保管先の鍵を使えるのに設定ファイルを書けず、秘密の保存を始められなかったときに画面に出す文
+    pub vault_error: Mutex<Option<String>>,
+    /// 保管先を確かめている間はロックする。同時に 2 回確かめると、保管先に鍵が 2 つできることがある
+    refreshing: Mutex<()>,
+    /// 設定を変えてからエンジンに反映するまでロックする
+    /// 別のスレッドが先に読んだ古い設定を、後からエンジンに反映しないようにする
+    configuring: Mutex<()>,
     pub warning: Mutex<Option<String>>,
     /// 一時停止する前の (送る, 受け取る)
     before_pause: Mutex<Option<(bool, bool)>>,
@@ -58,6 +66,9 @@ impl App {
             ui_tx,
             ctx: Mutex::default(),
             hotkey_error: Mutex::default(),
+            vault_error: Mutex::default(),
+            refreshing: Mutex::default(),
+            configuring: Mutex::default(),
             warning: Mutex::new(warning),
             before_pause: Mutex::default(),
         });
@@ -217,6 +228,7 @@ impl App {
         relay_key: String,
     ) {
         let (hotkey_changed, engine_settings);
+        let configuring = lock(&self.configuring);
         {
             let mut c = lock(&self.config);
             hotkey_changed = c.ui.hotkey != ui.hotkey;
@@ -229,10 +241,70 @@ impl App {
             engine_settings = c.engine_settings();
         }
         self.engine().configure(engine_settings, secret, relay_key);
+        drop(configuring);
         if hotkey_changed {
             platform::reload_hotkey();
         }
         let _ = self.jobs.send(Job::SaveConfig);
+    }
+
+    /// 秘密を保存しないで動いているなら、保管先の鍵で守れるかを `opener` で確かめ、守れるなら保存を始める
+    /// 守れなければ保存しないまま、画面に出す理由だけを新しくする
+    ///
+    /// 設定を保存できなければ、保存しない状態に戻して Err を返す
+    /// そのとき新しく作った鍵があれば、その守り方の記録を `forget` に渡す
+    ///
+    /// 保管先の応答を待つことがあるので、画面とは別のスレッドから呼ぶ
+    /// 他の呼び出しが確かめている間は、何もせずに Ok を返す
+    pub fn refresh_vault(&self, opener: &Opener, forget: &Forget) -> std::io::Result<()> {
+        let _refreshing = match self.refreshing.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(()),
+        };
+        let record = {
+            let c = lock(&self.config);
+            if c.saves() {
+                return Ok(());
+            }
+            c.kept_record().cloned()
+        };
+        // 応答を待つ間に画面が止まらないように、`config` をロックせずに呼ぶ
+        let vault = match open_unprotected(record.as_ref(), opener) {
+            Ok(vault) => vault,
+            Err(_) => return Ok(()),
+        };
+        // 鍵の削除も保管先の応答を待つので、`config` のロックを外してから行う
+        let unused = Cell::new(None);
+        let configuring = lock(&self.configuring);
+        let (saved, engine_settings, secret, relay_key) = {
+            let mut c = lock(&self.config);
+            let saved = c.replace_vault(vault, &|record| unused.set(Some(record.clone())));
+            (saved, c.engine_settings(), c.secret, c.relay_key.clone())
+        };
+        self.engine().configure(engine_settings, secret, relay_key);
+        drop(configuring);
+        if let Some(record) = unused.take() {
+            forget(&record);
+        }
+        saved
+    }
+
+    /// 秘密を保存しないで動いているなら、別のスレッドで `refresh_vault` を行い、終わったら描画を頼む
+    pub fn refresh_vault_in_background(self: &Arc<Self>) {
+        if lock(&self.config).saves() {
+            return;
+        }
+        *lock(&self.vault_error) = None;
+        let app = self.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = app.refresh_vault(&platform::opener(), &platform::forget) {
+                *lock(&app.vault_error) = Some(format!(
+                    "キーの保管先は使えますが、設定を保存できなかったためキーを保存していません。終了するとペアリングと履歴は消えます。\n{e}"
+                ));
+            }
+            app.repaint();
+        });
     }
 
     pub fn paused(&self) -> bool {
@@ -341,10 +413,18 @@ pub fn preview(s: &str, max: usize) -> String {
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
-    use crate::config::tests::open_volatile;
+    use crate::config::tests::{
+        keep_key, open_unsaved, open_volatile, open_with, other_record, ready, test_record,
+        test_vault,
+    };
+    use clipferry_core::history::History;
     use clipferry_core::{Header, Item};
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    use platform::Unavailable;
+    use std::cell::RefCell;
     use std::io::Cursor;
+    use std::path::Path;
+    use std::rc::Rc;
 
     fn encode(img: &RgbImage, format: ImageFormat) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
@@ -480,5 +560,186 @@ mod tests {
 
         assert!(copied.unwrap(), "コピーした内容を受け付ける");
         assert!(!history.exists(), "設定の変更後のコピーを書かない");
+    }
+
+    /// 他の端末を探さずに起動する
+    fn start(mut config: Config) -> Arc<App> {
+        config.settings.lan_enabled = false;
+        App::start(config, None).unwrap().0
+    }
+
+    #[test]
+    fn 保存しない間に確かめ直すと残してある記録と保管先の状態に合う守り方になる() {
+        type Open = fn(&Path) -> Config;
+        let cases: [(&str, Open, &Opener, _, _); 3] = [
+            (
+                "残してある記録の鍵を取り出せる",
+                |dir| open_unsaved(dir, test_record(), || Unavailable::Locked),
+                &|record| {
+                    assert_eq!(record, Some(&test_record()), "残してある記録の鍵を使う");
+                    test_vault(record)
+                },
+                None,
+                test_record(),
+            ),
+            (
+                "記録が無く新しい鍵を作れる",
+                open_volatile,
+                &|record| {
+                    assert_eq!(record, None);
+                    test_vault(record)
+                },
+                None,
+                test_record(),
+            ),
+            (
+                "繋がらなかった保管先がロック中に変わる",
+                |dir| {
+                    open_unsaved(dir, other_record(), || {
+                        Unavailable::NoProvider(String::new())
+                    })
+                },
+                &|record| {
+                    assert!(record.is_some(), "新しい鍵を作ろうとしている");
+                    Err(Unavailable::Locked)
+                },
+                Some("キーの保管先がロックされています。終了するとペアリングと履歴は消えます。"),
+                other_record(),
+            ),
+        ];
+        for (case, open, opener, notice, protection) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let app = start(open(d.path()));
+
+            app.refresh_vault(opener, &keep_key).unwrap();
+
+            let got = lock(&app.config).unsaved_notice();
+            assert_eq!(got.as_deref(), notice, "{case}: 画面に出す文");
+            let json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(d.path().join("clipferry.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                json.get("protection"),
+                Some(&protection),
+                "{case}: 守り方の記録"
+            );
+        }
+    }
+
+    #[test]
+    fn 履歴を記録する設定なら保存を始められたときだけそれまでの履歴もディスクに記録する() {
+        for (case, can_save, want, want_forgotten) in [
+            ("設定を保存できる", true, &["確かめる前"][..], vec![]),
+            ("設定を保存できない", false, &[][..], vec![test_record()]),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mut config = open_volatile(d.path());
+            config.settings.history_persist = true;
+            let history_key = config.history_key;
+            let app = start(config);
+            let copied = app.engine().local_copy(Content::Text("確かめる前".into()));
+            assert!(copied.unwrap(), "{case}: コピーした内容を受け付ける");
+            if !can_save {
+                // 書きかけのファイルのパスにフォルダーを置くと、root で動かしても保存だけが失敗する
+                std::fs::create_dir(d.path().join("clipferry.tmp")).unwrap();
+            }
+
+            let forgotten = Rc::new(RefCell::new(Vec::new()));
+            let (log, screen) = (forgotten.clone(), app.clone());
+
+            let result = app.refresh_vault(&test_vault, &move |record| {
+                assert!(screen.config.try_lock().is_ok(), "設定をロックしたまま消す");
+                log.borrow_mut().push(record.clone());
+            });
+
+            assert_eq!(result.is_ok(), can_save, "{case}: 結果");
+            assert_eq!(*forgotten.borrow(), want_forgotten, "{case}: 鍵を消す記録");
+            let saved = History::open(d.path(), 5, Some(&history_key));
+            let texts: Vec<_> = saved
+                .entries()
+                .iter()
+                .map(|e| e.clip.text().unwrap())
+                .collect();
+            assert_eq!(texts, want, "{case}: ディスクの履歴");
+        }
+    }
+
+    #[test]
+    fn 保存しない間にしたペアリングは保存を始めても切れない() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = open_volatile(d.path());
+        config.secret = Some([1; 32]);
+        config.settings.relay_seq = 7;
+        let app = start(config);
+
+        app.refresh_vault(&test_vault, &keep_key).unwrap();
+
+        let config = lock(&app.config);
+        assert!(config.saves(), "保存を始める");
+        assert_eq!(
+            config.settings.relay_seq, 7,
+            "ペアリングが変わり、中継の受信位置が最初に戻っている"
+        );
+    }
+
+    #[test]
+    fn 元から秘密を保存しているなら保管先を確かめ直さない() {
+        let d = tempfile::tempdir().unwrap();
+        let app = start(ready(open_with(d.path(), &test_vault)));
+
+        let result = app.refresh_vault(&|_| panic!("保管先に触れている"), &keep_key);
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn 保管先の応答を待つ間も画面は設定を読める() {
+        let d = tempfile::tempdir().unwrap();
+        let app = start(open_volatile(d.path()));
+        let screen = app.clone();
+
+        let result = app.refresh_vault(
+            &move |record| {
+                assert!(screen.config.try_lock().is_ok(), "設定をロックしたまま待つ");
+                test_vault(record)
+            },
+            &keep_key,
+        );
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn 他の呼び出しが保管先を確かめている間は重ねて確かめない() {
+        let d = tempfile::tempdir().unwrap();
+        let app = start(open_volatile(d.path()));
+        let screen = app.clone();
+
+        let result = app.refresh_vault(
+            &move |record| {
+                let again = screen.refresh_vault(&|_| panic!("重ねて確かめている"), &keep_key);
+                assert!(again.is_ok());
+                test_vault(record)
+            },
+            &keep_key,
+        );
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn 保管先を確かめる途中で_panic_しても次に確かめれば保存を始める() {
+        let d = tempfile::tempdir().unwrap();
+        let app = start(open_volatile(d.path()));
+        let first = app.clone();
+        let panicked = std::thread::spawn(move || {
+            first.refresh_vault(&|_| panic!("保管先を確かめる途中の panic"), &keep_key)
+        })
+        .join();
+        assert!(panicked.is_err(), "1 回目は panic する");
+
+        app.refresh_vault(&test_vault, &keep_key).unwrap();
+
+        assert!(lock(&app.config).saves(), "2 回目で保存を始める");
     }
 }

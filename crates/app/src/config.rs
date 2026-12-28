@@ -196,10 +196,24 @@ impl Blocked {
 }
 
 /// 設定の秘密を守る手段を得る関数
-type Opener = dyn Fn(Option<&serde_json::Value>) -> Result<platform::Vault, platform::Unavailable>;
+pub type Opener =
+    dyn Fn(Option<&serde_json::Value>) -> Result<platform::Vault, platform::Unavailable>;
 
 /// 使わなくなった守り方の記録を受け取り、それが指す鍵の削除を試みる関数
-type Forget = dyn Fn(&serde_json::Value);
+pub type Forget = dyn Fn(&serde_json::Value);
+
+/// 守るものが無い設定ファイルの、秘密を守る手段を得る。記録 `record` の鍵を得られなければ、次のようにする
+/// - その鍵を後で得られる見込みがあれば、秘密を保存しない手段にする。呼ぶたびに保管先の項目が増えないようにするため
+/// - 見込みが無ければ、記録が無いときと同じ手段にする
+pub fn open_unprotected(
+    record: Option<&serde_json::Value>,
+    opener: &Opener,
+) -> Result<platform::Vault, platform::Unavailable> {
+    opener(record).or_else(|e| match record.and(e.unsaved_vault()) {
+        Some(vault) => Ok(vault),
+        None => opener(None),
+    })
+}
 
 /// 設定を読み込むきっかけ
 #[derive(Clone, Copy)]
@@ -287,16 +301,11 @@ impl Config {
         // 作り直すときは、記録した鍵を使わない
         let record = file.protection.as_ref().filter(|_| !reset);
         // 守るものが無ければ、記録した鍵を得られなくても待たずに起動する
-        // 起動のたびに保管先の項目が増えないように、記録した鍵を後で得られる見込みがあれば新しい鍵を作らない
-        let opened = opener(record).or_else(|e| {
-            if !nothing_to_protect {
-                return Err(e);
-            }
-            match record.and(e.unsaved_vault()) {
-                Some(vault) => Ok(vault),
-                None => opener(None),
-            }
-        });
+        let opened = if nothing_to_protect {
+            open_unprotected(record, opener)
+        } else {
+            opener(record)
+        };
         let vault = match opened {
             Ok(v) => v,
             Err(e) => {
@@ -373,6 +382,47 @@ impl Config {
     /// 秘密を保存できない間に、画面に出す文
     pub fn unsaved_notice(&self) -> Option<String> {
         self.vault.notice()
+    }
+
+    /// 秘密と履歴をディスクに残せるか
+    pub fn saves(&self) -> bool {
+        self.vault.saves()
+    }
+
+    /// 秘密を保存できない間、設定ファイルに残している守り方の記録
+    pub fn kept_record(&self) -> Option<&serde_json::Value> {
+        self.kept_record.as_ref()
+    }
+
+    /// 秘密を守る手段を `vault` に替えて、設定を保存する
+    /// `vault` が秘密を保存しない手段なら、手段を替えるだけで、設定ファイルは書かない
+    ///
+    /// 保存できなければ元の手段に戻して Err を返す
+    /// そのとき `vault` の鍵が新しく作ったものなら、その守り方の記録を `forget` に渡す
+    pub fn replace_vault(
+        &mut self,
+        vault: platform::Vault,
+        forget: &dyn Fn(&serde_json::Value),
+    ) -> std::io::Result<()> {
+        if !vault.saves() {
+            self.vault = vault;
+            return Ok(());
+        }
+        let recorded = self.vault.protection().or_else(|| self.kept_record.clone());
+        let old = std::mem::replace(&mut self.vault, vault);
+        let saved = self.save();
+        if saved.is_ok() {
+            self.kept_record = None;
+        } else {
+            let unused = std::mem::replace(&mut self.vault, old);
+            // 記録が指す鍵は保管先から取り出しただけのものなので、後で使えるように残す
+            if let Some(record) = unused.protection()
+                && recorded.as_ref() != Some(&record)
+            {
+                forget(&record);
+            }
+        }
+        saved
     }
 
     /// 設定・履歴・受信ファイルを置くフォルダー
@@ -510,8 +560,16 @@ pub(crate) mod tests {
 
     /// `test_vault` の守り方の記録
     #[cfg(not(windows))]
-    fn test_record() -> serde_json::Value {
+    pub(crate) fn test_record() -> serde_json::Value {
         serde_json::json!({"kind": "secret-service", "v": 1, "id": MASTER_ID})
+    }
+
+    /// `test_vault` とは別の鍵を指す、守り方の記録
+    #[cfg(not(windows))]
+    pub(crate) fn other_record() -> serde_json::Value {
+        serde_json::json!({
+            "kind": "secret-service", "v": 1, "id": "ffeeddccbbaa99887766554433221100",
+        })
     }
 
     pub(crate) fn ready(loaded: Loaded) -> Config {
@@ -834,16 +892,95 @@ pub(crate) mod tests {
         Ok(platform::Vault::Volatile(platform::NoStore::NoProvider))
     }
 
-    /// 元の鍵を消してはならない場面で使う
+    /// 消してはならない鍵がある場面で使う
     #[cfg(not(windows))]
-    fn keep_key(_: &serde_json::Value) {
-        panic!("元の鍵を消そうとしている");
+    pub(crate) fn keep_key(_: &serde_json::Value) {
+        panic!("消してはならない鍵を消そうとしている");
     }
 
     /// 秘密を保存しない状態で `dir` の設定を開く
     #[cfg(not(windows))]
     pub(crate) fn open_volatile(dir: &Path) -> Config {
         ready(Config::open(dir.to_path_buf(), &volatile_vault))
+    }
+
+    /// 守り方の記録 `record` だけがある設定を `dir` に置き、`record` が指す鍵を `why` の理由で得られないまま開く
+    /// 秘密を保存しない状態になり、`record` は残る
+    #[cfg(not(windows))]
+    pub(crate) fn open_unsaved(
+        dir: &Path,
+        record: serde_json::Value,
+        why: fn() -> platform::Unavailable,
+    ) -> Config {
+        let file = File {
+            protection: Some(record),
+            ..File::default()
+        };
+        put(
+            dir.join("clipferry.json"),
+            &serde_json::to_string(&file).unwrap(),
+        );
+        ready(Config::open(dir.to_path_buf(), &move |_| Err(why())))
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 守る手段を替えると今の秘密が保存され開き直しても読める() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = open_unsaved(d.path(), other_record(), || platform::Unavailable::Locked);
+        c.secret = Some([1; 32]);
+        c.relay_key = "中継のキー".into();
+
+        c.replace_vault(test_vault(None).unwrap(), &keep_key)
+            .expect("設定を保存できる");
+
+        assert_eq!(c.unsaved_notice(), None);
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(d.path().join("clipferry.json")).unwrap())
+                .unwrap();
+        assert_eq!(json.get("protection"), Some(&test_record()));
+        let again = open(d.path().to_path_buf());
+        assert_eq!(again.secret, Some([1; 32]));
+        assert_eq!(again.relay_key, "中継のキー");
+        assert_eq!(again.history_key, c.history_key);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 守る手段を替えた設定を保存できなければ元の状態に戻し新しく作った鍵だけを消す() {
+        for (case, kept, want) in [
+            ("残してある記録の鍵を取り出した", test_record(), vec![]),
+            ("新しい鍵を作った", other_record(), vec![test_record()]),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("clipferry.json");
+            let mut c = open_unsaved(d.path(), kept, || platform::Unavailable::Locked);
+            c.secret = Some([1; 32]);
+            let notice = c.unsaved_notice();
+            let before = std::fs::read(&path).unwrap();
+            // 書きかけのファイルのパスにフォルダーを置くと、root で動かしても保存だけが失敗する
+            let obstacle = path.with_extension("tmp");
+            std::fs::create_dir(&obstacle).unwrap();
+            let forgotten = Rc::new(RefCell::new(Vec::new()));
+            let log = forgotten.clone();
+
+            let result = c.replace_vault(test_vault(None).unwrap(), &move |record| {
+                log.borrow_mut().push(record.clone());
+            });
+
+            assert!(result.is_err(), "{case}: 失敗を返す");
+            assert_eq!(*forgotten.borrow(), want, "{case}: 鍵を消す記録");
+            assert_eq!(c.unsaved_notice(), notice, "{case}: 画面に出す文");
+            let after = std::fs::read(&path).unwrap();
+            assert!(after == before, "{case}: 設定ファイルを変えない");
+            std::fs::remove_dir(&obstacle).unwrap();
+            c.save().unwrap();
+            let after = std::fs::read(&path).unwrap();
+            assert!(
+                after == before,
+                "{case}: 次に保存するときも秘密を書かず、元の記録を残す"
+            );
+        }
     }
 
     #[cfg(not(windows))]
@@ -1019,9 +1156,7 @@ pub(crate) mod tests {
     fn 守るものが無い設定は記録した鍵が保管先に無く新しい鍵を置けるときだけ鍵を変える() {
         type Reason = fn() -> platform::Unavailable;
         const LOST: &str = "終了するとペアリングと履歴は消えます。";
-        let recorded = serde_json::json!({
-            "kind": "secret-service", "v": 1, "id": "ffeeddccbbaa99887766554433221100",
-        });
+        let recorded = other_record();
         let cases: [(&str, Reason, bool, _, _); 4] = [
             (
                 "ロック中",
@@ -1115,10 +1250,8 @@ pub(crate) mod tests {
     #[cfg(not(windows))]
     #[test]
     fn 作り直した設定を保存できたときだけ元の鍵を消す() {
-        // 元の記録と新しい記録を取り違えたら失敗するように、ID を `test_vault` の記録とは別の値にする
-        let recorded = serde_json::json!({
-            "kind": "secret-service", "v": 1, "id": "ffeeddccbbaa99887766554433221100",
-        });
+        // 元の記録と新しい記録を取り違えたら失敗するように、`test_vault` とは別の鍵の記録にする
+        let recorded = other_record();
         let cases: [(&str, &Opener, bool, &[serde_json::Value]); 3] = [
             (
                 "新しい鍵を置けた",
