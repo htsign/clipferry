@@ -384,6 +384,16 @@ impl Config {
         self.vault.notice()
     }
 
+    /// 利用者がロックの解除か保管先の作成を許せば保存できるときに、それを頼むボタンに出す文。他のときは None
+    pub fn prompt_button(&self) -> Option<&'static str> {
+        self.vault.prompt_button()
+    }
+
+    /// ロックの解除か保管先の作成を頼んでも保存できないままのときに、画面に出す文
+    pub fn prompt_failure(&self) -> Option<&'static str> {
+        self.vault.prompt_failure()
+    }
+
     /// 秘密と履歴をディスクに残せるか
     pub fn saves(&self) -> bool {
         self.vault.saves()
@@ -1183,7 +1193,7 @@ pub(crate) mod tests {
                 "保管先に無く新しい鍵も置けない",
                 || platform::Unavailable::Missing,
                 false,
-                Some(format!("キーの保管先がロックされています。{LOST}")),
+                Some(format!("キーの保管先がまだ作られていません。{LOST}")),
                 &recorded,
             ),
         ];

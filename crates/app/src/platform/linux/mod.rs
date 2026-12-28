@@ -27,6 +27,13 @@ pub fn unlocking_opener() -> impl Fn(Option<&Value>) -> Result<Vault, Unavailabl
     move |protection| vault::resolve_unlocking(protection, &store)
 }
 
+/// `unlocking_opener` と同じように守り方を得る
+/// 記録が無ければ鍵を作る。既定のコレクションがロック中か無いときは、解除か作成を利用者に求めてから作る
+pub fn prompting_opener() -> impl Fn(Option<&Value>) -> Result<Vault, Unavailable> {
+    let store = secret_service();
+    move |protection| vault::resolve_prompting(protection, &store)
+}
+
 /// 設定ファイルの記録 `record` が指す、保管先の鍵の削除を試みる。失敗は知らせない
 /// 保管先の応答を 5 秒まで待つ
 pub fn forget(record: &Value) {

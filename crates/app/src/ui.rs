@@ -1042,12 +1042,31 @@ impl Window {
     fn settings(&mut self, ui: &mut egui::Ui, snap: &Snapshot, p: &Palette) {
         let hotkey_error = lock(&self.app.hotkey_error).clone();
         let vault_error = lock(&self.app.vault_error).clone();
-        let unsaved = lock(&self.app.config)
-            .unsaved_notice()
-            .map(|text| vault_error.unwrap_or(text));
+        let (unsaved, prompt_button) = {
+            let c = lock(&self.app.config);
+            (c.unsaved_notice(), c.prompt_button())
+        };
+        let unsaved = unsaved.map(|text| vault_error.unwrap_or(text));
+        let prompting = self.app.prompting();
         let d = &mut self.draft;
         if let Some(text) = &unsaved {
-            section(ui, "キーの保管", p, |ui| note(ui, text, p.bad));
+            section(ui, "キーの保管", p, |ui| {
+                note(ui, text, p.bad);
+                if let Some(label) = prompt_button
+                    && ui
+                        .add_enabled(!prompting, egui::Button::new(label))
+                        .clicked()
+                {
+                    self.app.prompt_vault_in_background();
+                    ui.ctx().request_repaint();
+                }
+                if prompting {
+                    weak(
+                        ui,
+                        "キーの保管先の返事を待っています。保管先の画面が出たら、そこで応じてください",
+                    );
+                }
+            });
         }
         section(ui, "履歴", p, |ui| {
             ui.horizontal(|ui| {

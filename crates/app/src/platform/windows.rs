@@ -115,6 +115,16 @@ impl Vault {
     pub fn notice(&self) -> Option<String> {
         None
     }
+
+    /// ロックの解除か保管先の作成を頼むボタンに出す文。DPAPI では頼むことが無い
+    pub fn prompt_button(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// ロックの解除か保管先の作成を頼んでも保存できないときに出す文。DPAPI では頼むことが無い
+    pub fn prompt_failure(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// 守る手段を得られない理由。DPAPI は常に使えるので、この型の値は存在しない
@@ -149,6 +159,11 @@ pub fn opener() -> impl Fn(Option<&serde_json::Value>) -> Result<Vault, Unavaila
 
 /// DPAPI にはロックが無いので、`opener` と同じ
 pub fn unlocking_opener() -> impl Fn(Option<&serde_json::Value>) -> Result<Vault, Unavailable> {
+    opener()
+}
+
+/// DPAPI には利用者に許しを求める操作が無いので、`opener` と同じ
+pub fn prompting_opener() -> impl Fn(Option<&serde_json::Value>) -> Result<Vault, Unavailable> {
     opener()
 }
 

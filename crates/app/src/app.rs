@@ -8,8 +8,10 @@ use clipferry_core::{Clip, Engine, Event, Id, Kind, Payload, Settings};
 use eframe::egui;
 use image::ImageResult;
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
+use std::thread::JoinHandle;
 
 /// メインスレッド（画面）への指示
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -33,10 +35,12 @@ pub struct App {
     /// 開いているウィンドウ
     pub ctx: Mutex<Option<egui::Context>>,
     pub hotkey_error: Mutex<Option<String>>,
-    /// 保管先の鍵を使えるのに設定ファイルを書けず、秘密の保存を始められなかったときに画面に出す文
+    /// 秘密の保存を始められなかったときに、`Config::unsaved_notice` の代わりに画面に出す文
     pub vault_error: Mutex<Option<String>>,
     /// 保管先を確かめている間はロックする。同時に 2 回確かめると、保管先に鍵が 2 つできることがある
     refreshing: Mutex<()>,
+    /// 利用者にロックの解除か保管先の作成を求めている間は true
+    prompting: AtomicBool,
     /// 設定を変えてからエンジンに反映するまでロックする
     /// 別のスレッドが先に読んだ古い設定を、後からエンジンに反映しないようにする
     configuring: Mutex<()>,
@@ -68,6 +72,7 @@ impl App {
             hotkey_error: Mutex::default(),
             vault_error: Mutex::default(),
             refreshing: Mutex::default(),
+            prompting: AtomicBool::default(),
             configuring: Mutex::default(),
             warning: Mutex::new(warning),
             before_pause: Mutex::default(),
@@ -262,6 +267,12 @@ impl App {
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             Err(TryLockError::WouldBlock) => return Ok(()),
         };
+        self.start_saving(opener, forget)
+    }
+
+    /// `refresh_vault` の本体。`refreshing` をロックしてから呼ぶ
+    /// 設定を保存できなければ、画面に出す文を `vault_error` に入れる
+    fn start_saving(&self, opener: &Opener, forget: &Forget) -> std::io::Result<()> {
         let record = {
             let c = lock(&self.config);
             if c.saves() {
@@ -287,7 +298,62 @@ impl App {
         if let Some(record) = unused.take() {
             forget(&record);
         }
+        if let Err(e) = &saved {
+            *lock(&self.vault_error) = Some(format!(
+                "キーの保管先は使えますが、設定を保存できなかったためキーを保存していません。終了するとペアリングと履歴は消えます。\n{e}"
+            ));
+        }
         saved
+    }
+
+    /// `refresh_vault` と同じように保存を始める
+    /// `opener` には、利用者の返事を待つものを渡す
+    /// 他の呼び出しが確かめている間は、終わるのを待つ。その間に保存が始まれば何もしない
+    /// `vault_error` の前の文を消し、保存を始められない理由の文があれば入れる
+    pub fn prompt_vault(&self, opener: &Opener, forget: &Forget) {
+        let _refreshing = self
+            .refreshing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *lock(&self.vault_error) = None;
+        if self.start_saving(opener, forget).is_ok() {
+            let failure = lock(&self.config).prompt_failure();
+            *lock(&self.vault_error) = failure.map(String::from);
+        }
+    }
+
+    /// 別のスレッドで `prompt_vault` を行う。前に頼んだ処理が終わっていなければ、何もしない
+    pub fn prompt_vault_in_background(self: &Arc<Self>) {
+        self.spawn_prompt(|app| {
+            app.prompt_vault(&platform::prompting_opener(), &platform::forget);
+        });
+    }
+
+    /// `prompting` を true にして `prompt` を別のスレッドで実行する
+    /// `prompt` が終わるか panic したら、false に戻して描画を頼む
+    /// 既に true なら何もせずに None を返す
+    fn spawn_prompt(
+        self: &Arc<Self>,
+        prompt: impl FnOnce(&App) + Send + 'static,
+    ) -> Option<JoinHandle<()>> {
+        struct Prompting(Arc<App>);
+        impl Drop for Prompting {
+            fn drop(&mut self) {
+                self.0.prompting.store(false, Ordering::SeqCst);
+                self.0.repaint();
+            }
+        }
+        if self.prompting.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        *lock(&self.vault_error) = None;
+        let prompting = Prompting(self.clone());
+        Some(std::thread::spawn(move || prompt(&prompting.0)))
+    }
+
+    /// 利用者にロックの解除か保管先の作成を求めている最中か
+    pub fn prompting(&self) -> bool {
+        self.prompting.load(Ordering::SeqCst)
     }
 
     /// 秘密を保存しないで動いているなら、別のスレッドで `refresh_vault` を行い、終わったら描画を頼む
@@ -298,11 +364,8 @@ impl App {
         *lock(&self.vault_error) = None;
         let app = self.clone();
         std::thread::spawn(move || {
-            if let Err(e) = app.refresh_vault(&platform::opener(), &platform::forget) {
-                *lock(&app.vault_error) = Some(format!(
-                    "キーの保管先は使えますが、設定を保存できなかったためキーを保存していません。終了するとペアリングと履歴は消えます。\n{e}"
-                ));
-            }
+            // 失敗は `refresh_vault` が `vault_error` に入れる
+            let _ = app.refresh_vault(&platform::opener(), &platform::forget);
             app.repaint();
         });
     }
@@ -425,6 +488,8 @@ mod tests {
     use std::io::Cursor;
     use std::path::Path;
     use std::rc::Rc;
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
 
     fn encode(img: &RgbImage, format: ImageFormat) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
@@ -741,5 +806,105 @@ mod tests {
         app.refresh_vault(&test_vault, &keep_key).unwrap();
 
         assert!(lock(&app.config).saves(), "2 回目で保存を始める");
+    }
+
+    #[test]
+    fn 他が保管先を確かめている間に頼むと終わりを待ち保存が始まっていなければ頼む() {
+        for (case, first_saves) in [("始まっていない", false), ("始まった", true)] {
+            let d = tempfile::tempdir().unwrap();
+            let app = start(open_volatile(d.path()));
+            let (entered_tx, entered) = channel();
+            let (release, released) = channel::<()>();
+            let checking = app.clone();
+            let first = std::thread::spawn(move || {
+                checking.refresh_vault(
+                    &move |record| {
+                        entered_tx.send(()).unwrap();
+                        released.recv().unwrap();
+                        if first_saves {
+                            test_vault(record)
+                        } else {
+                            Ok(platform::Vault::Volatile(platform::NoStore::Locked))
+                        }
+                    },
+                    &keep_key,
+                )
+            });
+            entered.recv().unwrap();
+            let (asked_tx, asked) = channel();
+            let asking = app.clone();
+            let second = std::thread::spawn(move || {
+                asking.prompt_vault(
+                    &move |record| {
+                        asked_tx.send(()).unwrap();
+                        test_vault(record)
+                    },
+                    &keep_key,
+                )
+            });
+
+            let early = asked.recv_timeout(Duration::from_millis(200));
+            release.send(()).unwrap();
+            first.join().unwrap().unwrap();
+            second.join().unwrap();
+
+            assert_eq!(early, Err(RecvTimeoutError::Timeout), "{case}: 待たない");
+            assert_eq!(asked.try_recv().is_ok(), !first_saves, "{case}: 頼むか");
+            assert!(lock(&app.config).saves(), "{case}: 保存を始める");
+        }
+    }
+
+    #[test]
+    fn 頼んでも保存できなければ理由の文を出し次に頼んで保存できれば消す() {
+        let d = tempfile::tempdir().unwrap();
+        let app = start(open_volatile(d.path()));
+        let refused = platform::Vault::Volatile(platform::NoStore::Locked).prompt_failure();
+
+        app.prompt_vault(
+            &|_| Ok(platform::Vault::Volatile(platform::NoStore::Locked)),
+            &keep_key,
+        );
+        let after_refusal = lock(&app.vault_error).clone();
+        app.prompt_vault(&test_vault, &keep_key);
+
+        assert_eq!(after_refusal.as_deref(), refused);
+        assert_eq!(*lock(&app.vault_error), None);
+    }
+
+    #[test]
+    fn 頼んで鍵を得ても設定を保存できなければその理由の文を出す() {
+        let d = tempfile::tempdir().unwrap();
+        let app = start(open_volatile(d.path()));
+        // 書きかけのファイルのパスにフォルダーを置くと、root で動かしても保存だけが失敗する
+        std::fs::create_dir(d.path().join("clipferry.tmp")).unwrap();
+
+        app.prompt_vault(&test_vault, &|_| {});
+
+        let error = lock(&app.vault_error).clone();
+        assert!(
+            error.as_ref().is_some_and(|text| {
+                text.contains("キーの保管先は使えますが、設定を保存できなかったため")
+            }),
+            "画面に出す文: {error:?}"
+        );
+    }
+
+    #[test]
+    fn 頼んでいる間は重ねて頼まず処理が_panic_しても次に頼める() {
+        let d = tempfile::tempdir().unwrap();
+        let app = start(open_volatile(d.path()));
+        let (release, released) = channel::<()>();
+
+        let first = app.spawn_prompt(move |_| {
+            released.recv().unwrap();
+            panic!("頼む処理の途中の panic");
+        });
+        let again = app.spawn_prompt(|_| panic!("重ねて頼んでいる"));
+
+        assert!(again.is_none(), "重ねて頼まない");
+        assert!(app.prompting(), "頼んでいる最中");
+        release.send(()).unwrap();
+        assert!(first.expect("1 回目は頼む").join().is_err());
+        assert!(!app.prompting(), "panic した後は頼んでいない");
     }
 }

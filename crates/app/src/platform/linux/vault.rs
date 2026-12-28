@@ -10,6 +10,10 @@ pub trait MasterStore {
     fn delete(&self, id: &str);
     /// `id` の項目を読めるように、ロックの解除を利用者に求める。解除できたら true
     fn unlock(&self, id: &str) -> bool;
+    /// 既定のコレクションのロックの解除を利用者に求める。解除できたら true
+    fn unlock_default(&self) -> bool;
+    /// 既定のコレクションの作成を利用者に求める。作れたら true
+    fn create_default(&self) -> bool;
 }
 
 pub enum Find {
@@ -74,13 +78,34 @@ impl Vault {
         };
         Some(match why {
             NoStore::NoProvider => format!("キーの保管先が見つかりません。{LOST}"),
-            NoStore::Locked | NoStore::NoCollection => {
-                format!("キーの保管先がロックされています。{LOST}")
-            }
+            NoStore::Locked => format!("キーの保管先がロックされています。{LOST}"),
+            NoStore::NoCollection => format!("キーの保管先がまだ作られていません。{LOST}"),
             NoStore::Failed(reason) => {
                 format!("キーの保管先にキーを保存できません。{LOST}\n{reason}")
             }
         })
+    }
+
+    /// 利用者がロックの解除か保管先の作成を許せば保存できるときに、それを頼むボタンに出す文。他のときは None
+    pub fn prompt_button(&self) -> Option<&'static str> {
+        match self {
+            Self::Volatile(NoStore::Locked) => Some("保管先のロックを解除して保存する"),
+            Self::Volatile(NoStore::NoCollection) => Some("保管先を作成して保存する"),
+            _ => None,
+        }
+    }
+
+    /// ロックの解除か保管先の作成を頼んでも保存できないままのときに、画面に出す文
+    pub fn prompt_failure(&self) -> Option<&'static str> {
+        match self {
+            Self::Volatile(NoStore::Locked) => Some(
+                "キーの保管先のロックを解除できませんでした。終了するとペアリングと履歴は消えます。",
+            ),
+            Self::Volatile(NoStore::NoCollection) => {
+                Some("キーの保管先を作成できませんでした。終了するとペアリングと履歴は消えます。")
+            }
+            _ => None,
+        }
     }
 
     fn sealer(&self, field: &str) -> Option<Sealer> {
@@ -193,6 +218,24 @@ pub(super) fn resolve_unlocking(
     resolved
 }
 
+/// `resolve_unlocking` と同じように守り方を得る
+/// 記録が無ければ鍵を作る。既定のコレクションがロック中か無いときは、解除か作成を利用者に求めてから作る
+pub(super) fn resolve_prompting(
+    protection: Option<&Value>,
+    store: &dyn MasterStore,
+) -> Result<Vault, Unavailable> {
+    if protection.is_some() {
+        return resolve_unlocking(protection, store);
+    }
+    let vault = create(store);
+    let allowed = match vault {
+        Vault::Volatile(NoStore::Locked) => store.unlock_default(),
+        Vault::Volatile(NoStore::NoCollection) => store.create_default(),
+        _ => false,
+    };
+    Ok(if allowed { create(store) } else { vault })
+}
+
 /// 鍵を作って保管先に置く。置けなければ、秘密を保存しない `Vault::Volatile` を返す
 fn create(store: &dyn MasterStore) -> Vault {
     let id = hex(&random::<16>());
@@ -233,10 +276,12 @@ pub(super) fn forget(record: &Value, store: &dyn MasterStore) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::open_unprotected;
     use clipferry_core::crypto::unhex;
     use serde_json::json;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
+    use std::rc::Rc;
 
     const ID: &str = "00112233445566778899aabbccddeeff";
     const KEY: [u8; 32] = [7; 32];
@@ -305,6 +350,14 @@ mod tests {
         fn unlock(&self, _: &str) -> bool {
             panic!("ロックの解除を求めている");
         }
+
+        fn unlock_default(&self) -> bool {
+            panic!("既定のコレクションのロックの解除を求めている");
+        }
+
+        fn create_default(&self) -> bool {
+            panic!("既定のコレクションの作成を求めている");
+        }
     }
 
     /// ロックの解除を求められる保管先
@@ -342,6 +395,128 @@ mod tests {
                 self.locked.set(false);
             }
             self.allows
+        }
+
+        fn unlock_default(&self) -> bool {
+            panic!("既定のコレクションのロックの解除を求めている");
+        }
+
+        fn create_default(&self) -> bool {
+            panic!("既定のコレクションの作成を求めている");
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Prompt {
+        Unlock(String),
+        UnlockDefault,
+        CreateDefault,
+    }
+
+    /// 利用者が許せば、ロックの解除か既定のコレクションの作成ができて使えるようになる保管先
+    struct PromptingStore {
+        /// 使えない理由。使えるなら None
+        blocked: RefCell<Option<NoStore>>,
+        /// 利用者が許すか
+        allows: bool,
+        items: RefCell<HashMap<String, [u8; 32]>>,
+        /// 利用者に求めたこと
+        prompts: RefCell<Vec<Prompt>>,
+    }
+
+    impl PromptingStore {
+        fn new(blocked: Option<NoStore>, allows: bool, items: &[&str]) -> Self {
+            Self {
+                blocked: RefCell::new(blocked),
+                allows,
+                items: RefCell::new(items.iter().map(|id| ((*id).to_owned(), KEY)).collect()),
+                prompts: RefCell::default(),
+            }
+        }
+
+        /// 利用者に `prompt` を求める。許されれば、`resolves` の理由で使えない状態を解消する
+        fn ask(&self, prompt: Prompt, resolves: NoStore) -> bool {
+            self.prompts.borrow_mut().push(prompt);
+            let mut blocked = self.blocked.borrow_mut();
+            if self.allows && *blocked == Some(resolves) {
+                *blocked = None;
+            }
+            self.allows
+        }
+    }
+
+    impl MasterStore for PromptingStore {
+        fn find(&self, id: &str) -> Find {
+            match &*self.blocked.borrow() {
+                Some(NoStore::Locked) => Find::Locked,
+                _ => self
+                    .items
+                    .borrow()
+                    .get(id)
+                    .map_or(Find::Missing, |key| Find::Key(*key)),
+            }
+        }
+
+        fn create(&self, id: &str, key: &[u8; 32]) -> Create {
+            match &*self.blocked.borrow() {
+                None => {
+                    self.items.borrow_mut().insert(id.to_owned(), *key);
+                    Create::Done
+                }
+                Some(NoStore::Locked) => Create::Locked,
+                Some(NoStore::NoCollection) => Create::NoCollection,
+                Some(NoStore::NoProvider) => Create::NoProvider("繋がらない".into()),
+                Some(why) => panic!("想定していない理由: {why:?}"),
+            }
+        }
+
+        fn delete(&self, _: &str) {
+            panic!("項目を削除している");
+        }
+
+        fn unlock(&self, id: &str) -> bool {
+            self.ask(Prompt::Unlock(id.to_owned()), NoStore::Locked)
+        }
+
+        fn unlock_default(&self) -> bool {
+            self.ask(Prompt::UnlockDefault, NoStore::Locked)
+        }
+
+        fn create_default(&self) -> bool {
+            self.ask(Prompt::CreateDefault, NoStore::NoCollection)
+        }
+    }
+
+    /// 利用者に求めた後の守り方
+    #[derive(Debug, PartialEq)]
+    enum Prompted {
+        /// `ID` の鍵で守る
+        Recorded,
+        /// 新しく作った鍵で守る
+        New,
+        Volatile(NoStore),
+    }
+
+    /// 保存しない間に残してある記録 `record` から、利用者に求めて守り方を得る
+    fn prompted(record: Option<&Value>, store: &Rc<PromptingStore>) -> Prompted {
+        let provider = store.clone();
+        let vault = open_unprotected(record, &move |r| resolve_prompting(r, &*provider));
+        match describe(vault) {
+            Outcome::Master { key, record } => {
+                let id = record["id"].as_str().expect("記録に ID がある");
+                assert_eq!(
+                    store.items.borrow().get(id),
+                    Some(&key),
+                    "記録した ID で同じ鍵を取り出せる"
+                );
+                if id == ID {
+                    Prompted::Recorded
+                } else {
+                    Prompted::New
+                }
+            }
+            Outcome::Volatile(why) => Prompted::Volatile(why),
+            Outcome::Unavailable(why) => panic!("守り方が決まらない: {why:?}"),
         }
     }
 
@@ -550,6 +725,117 @@ mod tests {
     }
 
     #[test]
+    fn 保存しない間にロックの解除を頼むと許されたときだけ保存を始められる() {
+        let record = json!({"kind": "secret-service", "v": 1, "id": ID});
+        for (case, record, blocked, allows, want, want_prompts) in [
+            (
+                "残してある記録の鍵がロック中",
+                Some(&record),
+                Some(NoStore::Locked),
+                true,
+                Prompted::Recorded,
+                vec![Prompt::Unlock(ID.into())],
+            ),
+            (
+                "記録が無くロック中",
+                None,
+                Some(NoStore::Locked),
+                true,
+                Prompted::New,
+                vec![Prompt::UnlockDefault],
+            ),
+            (
+                "記録が無く解除を断られる",
+                None,
+                Some(NoStore::Locked),
+                false,
+                Prompted::Volatile(NoStore::Locked),
+                vec![Prompt::UnlockDefault],
+            ),
+            (
+                "記録が無くロック中でもない",
+                None,
+                None,
+                true,
+                Prompted::New,
+                vec![],
+            ),
+            (
+                "記録が無く保管先に繋がらない",
+                None,
+                Some(NoStore::NoProvider),
+                true,
+                Prompted::Volatile(NoStore::NoProvider),
+                vec![],
+            ),
+        ] {
+            let store = Rc::new(PromptingStore::new(blocked, allows, &[ID]));
+
+            let got = prompted(record, &store);
+
+            assert_eq!(got, want, "{case}");
+            assert_eq!(
+                *store.prompts.borrow(),
+                want_prompts,
+                "{case}: 利用者に求めたこと"
+            );
+        }
+    }
+
+    #[test]
+    fn 既定のコレクションが無ければ作成を頼み作れたときだけ新しい鍵で保存を始められる() {
+        let record = json!({"kind": "secret-service", "v": 1, "id": ID});
+        for (case, record, allows, want) in [
+            ("記録が無い", None, true, Prompted::New),
+            ("元の記録が残っている", Some(&record), true, Prompted::New),
+            (
+                "作成を断られる",
+                None,
+                false,
+                Prompted::Volatile(NoStore::NoCollection),
+            ),
+        ] {
+            let store = Rc::new(PromptingStore::new(
+                Some(NoStore::NoCollection),
+                allows,
+                &[],
+            ));
+
+            let got = prompted(record, &store);
+
+            assert_eq!(got, want, "{case}");
+            assert_eq!(
+                *store.prompts.borrow(),
+                [Prompt::CreateDefault],
+                "{case}: 利用者に求めたこと"
+            );
+        }
+    }
+
+    #[test]
+    fn 利用者に求めて解消できる理由が残ったときだけ解除と作成を区別した文を出す() {
+        let failure = |why| {
+            Vault::Volatile(why)
+                .prompt_failure()
+                .expect("画面に出す文がある")
+        };
+
+        let unlock = failure(NoStore::Locked);
+        let create = failure(NoStore::NoCollection);
+        let unwritable = Vault::Volatile(NoStore::Failed("書けない理由".into())).prompt_failure();
+
+        assert!(
+            unlock.contains("ロックを解除できませんでした"),
+            "ロック中: {unlock}"
+        );
+        assert!(
+            create.contains("作成") && !create.contains("解除"),
+            "既定のコレクションが無い: {create}"
+        );
+        assert_eq!(unwritable, None, "書けない");
+    }
+
+    #[test]
     fn 記録が保管先の項目を指すときだけその項目を消す() {
         const OTHER_ID: &str = "ffeeddccbbaa99887766554433221100";
         for (case, record, want) in [
@@ -591,7 +877,6 @@ mod tests {
     #[test]
     fn 保存しない間だけ理由に応じた文を出す() {
         const LOST: &str = "終了するとペアリングと履歴は消えます。";
-        let locked = format!("キーの保管先がロックされています。{LOST}");
         for (case, vault, want) in [
             ("鍵で守る", master([1; 32]), None),
             (
@@ -602,12 +887,12 @@ mod tests {
             (
                 "ロック中",
                 Vault::Volatile(NoStore::Locked),
-                Some(locked.clone()),
+                Some(format!("キーの保管先がロックされています。{LOST}")),
             ),
             (
                 "既定のコレクションが無い",
                 Vault::Volatile(NoStore::NoCollection),
-                Some(locked),
+                Some(format!("キーの保管先がまだ作られていません。{LOST}")),
             ),
             (
                 "書けない",
@@ -618,6 +903,31 @@ mod tests {
             ),
         ] {
             assert_eq!(vault.notice(), want, "{case}");
+        }
+    }
+
+    #[test]
+    fn 利用者に求めるボタンはロック中か既定のコレクションが無いときだけ理由に応じた文で出す() {
+        for (case, vault, want) in [
+            ("鍵で守る", master([1; 32]), None),
+            ("保管先が無い", Vault::Volatile(NoStore::NoProvider), None),
+            (
+                "ロック中",
+                Vault::Volatile(NoStore::Locked),
+                Some("保管先のロックを解除して保存する"),
+            ),
+            (
+                "既定のコレクションが無い",
+                Vault::Volatile(NoStore::NoCollection),
+                Some("保管先を作成して保存する"),
+            ),
+            (
+                "書けない",
+                Vault::Volatile(NoStore::Failed(String::new())),
+                None,
+            ),
+        ] {
+            assert_eq!(vault.prompt_button(), want, "{case}");
         }
     }
 

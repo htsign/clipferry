@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
-/// Secret Service (gnome-keyring 等) を使う、マスター鍵の保管先。コレクションの作成は頼まない
+/// Secret Service (gnome-keyring 等) を使う、マスター鍵の保管先
 pub struct SecretService {
     limit: Duration,
     /// 待つのをやめる時刻。無ければ次の問い合わせで決める
@@ -21,7 +21,7 @@ pub struct SecretService {
 impl SecretService {
     /// `limit` は最初の問い合わせから数えた時間の上限
     /// 上限を過ぎた後の問い合わせは全て失敗する
-    /// ロックの解除を頼んだときは、解除が終わった後の最初の問い合わせから数え直す
+    /// ロックの解除かコレクションの作成を頼んだときは、提供側が返事をした後の最初の問い合わせから数え直す
     pub fn new(limit: Duration) -> Self {
         Self {
             limit,
@@ -58,6 +58,27 @@ impl SecretService {
             report_unavailable(reason);
         }
         result
+    }
+
+    /// 接続してから `request` で提供側に頼む。できたら true。できなければ `what` と理由を標準エラーに書く
+    ///
+    /// 接続は期限で打ち切る。`request` は、渡された期限を使うかを自分で決める
+    fn ask(
+        &self,
+        what: &str,
+        request: impl AsyncFnOnce(&Service<'static>, Instant) -> Result<(), Failure>,
+    ) -> bool {
+        let deadline = self.deadline();
+        let result = self.block_on(async {
+            let service = within(deadline, self.service()).await?;
+            request(service, deadline).await
+        });
+        // 利用者の返事を待った時間のせいで、後の問い合わせが時間切れにならないようにする
+        self.deadline.set(None);
+        if let Err(Failure::Query(e)) = &result {
+            report(what, &e.to_string());
+        }
+        result.is_ok()
     }
 
     /// 全ての問い合わせで使う接続。無ければ繋ぐ
@@ -201,12 +222,26 @@ async fn unlock(service: &Service<'_>, id: &str, deadline: Instant) -> Result<()
     if let Some(item) = found.locked.first() {
         item.unlock().await?;
     } else if found.unlocked.is_empty() {
-        let collection = within(deadline, async {
-            Ok(service.get_default_collection().await?)
-        })
-        .await?;
-        collection.unlock().await?;
+        unlock_default(service, deadline).await?;
     }
+    Ok(())
+}
+
+/// 既定のコレクションのロックの解除を頼む。期限の扱いは `unlock` と同じ
+async fn unlock_default(service: &Service<'_>, deadline: Instant) -> Result<(), Failure> {
+    let collection = within(deadline, async {
+        Ok(service.get_default_collection().await?)
+    })
+    .await?;
+    collection.unlock().await?;
+    Ok(())
+}
+
+/// 既定のコレクションの作成を頼む
+///
+/// 依頼と提供側の画面の返事待ちが 1 つの呼び出しなので、期限で打ち切らない
+async fn create_default(service: &Service<'_>) -> Result<(), Failure> {
+    service.create_collection("Default", "default").await?;
     Ok(())
 }
 
@@ -246,17 +281,24 @@ impl MasterStore for SecretService {
     }
 
     fn unlock(&self, id: &str) -> bool {
-        let deadline = self.deadline();
-        let result = self.block_on(async {
-            let service = within(deadline, self.service()).await?;
-            unlock(service, id, deadline).await
-        });
-        // 利用者の返事を待った時間のせいで、後の取り出しが時間切れにならないようにする
-        self.deadline.set(None);
-        if let Err(Failure::Query(e)) = &result {
-            report("ロックを解除できません", &e.to_string());
-        }
-        result.is_ok()
+        self.ask(
+            "ロックを解除できません",
+            async |service, deadline| unlock(service, id, deadline).await,
+        )
+    }
+
+    fn unlock_default(&self) -> bool {
+        self.ask(
+            "ロックを解除できません",
+            async |service, deadline| unlock_default(service, deadline).await,
+        )
+    }
+
+    fn create_default(&self) -> bool {
+        self.ask(
+            "コレクションを作成できません",
+            async |service, _| create_default(service).await,
+        )
     }
 }
 
@@ -343,7 +385,10 @@ mod tests {
                 .arg(std::env::current_exe().unwrap())
                 .envs(dirs.iter().map(|(name, dir)| (name, dir.path())))
                 // 残っていると、XDG_RUNTIME_DIR を変えても利用者のデーモンに繋がる
-                .env_remove("GNOME_KEYRING_CONTROL"),
+                .env_remove("GNOME_KEYRING_CONTROL")
+                // 残っていると、利用者の画面に解除や作成の画面が出る
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY"),
             test,
         );
     }
@@ -466,6 +511,39 @@ mod tests {
     }
 
     #[test]
+    fn 解除の画面を出せなければ既定のコレクションはロック中のまま() {
+        with_keyring(
+            "解除の画面を出せなければ既定のコレクションはロック中のまま",
+            UNLOCKED,
+            || {
+                lock_default_collection();
+                let store = SecretService::new(LIMIT);
+
+                let unlocked = store.unlock_default();
+
+                assert!(!unlocked, "解除できない");
+                assert_eq!(create(&store, ID), "Locked", "その後の鍵の作成");
+            },
+        );
+    }
+
+    #[test]
+    fn 作成の画面を出せなければ既定のコレクションは無いまま() {
+        with_keyring(
+            "作成の画面を出せなければ既定のコレクションは無いまま",
+            NO_COLLECTION,
+            || {
+                let store = SecretService::new(LIMIT);
+
+                let created = store.create_default();
+
+                assert!(!created, "作成できない");
+                assert_eq!(create(&store, ID), "NoCollection", "その後の鍵の作成");
+            },
+        );
+    }
+
+    #[test]
     fn 中身が_32_バイトの項目だけを鍵として取り出す() {
         with_keyring(
             "中身が_32_バイトの項目だけを鍵として取り出す",
@@ -515,6 +593,41 @@ mod tests {
                     ("作成", create(&SecretService::new(LIMIT), ID)),
                 ] {
                     assert!(got.starts_with("NoProvider("), "{case}: {got}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn 応答しないバスには解除も作成も上限を過ぎれば頼むのをやめる() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("bus");
+        let _silent = UnixListener::bind(&socket).unwrap();
+        with_bus(
+            "応答しないバスには解除も作成も上限を過ぎれば頼むのをやめる",
+            &socket,
+            || {
+                type Prompt = fn(&SecretService) -> bool;
+                let prompts: [(&str, Prompt); 2] = [
+                    ("解除", |store| store.unlock_default()),
+                    ("作成", |store| store.create_default()),
+                ];
+                for (case, prompt) in prompts {
+                    let (tx, answer) = mpsc::channel();
+                    let worker = std::thread::spawn(move || {
+                        let store = SecretService::new(Duration::from_millis(500));
+                        tx.send(prompt(&store)).unwrap();
+                    });
+
+                    let done = match answer.recv_timeout(Duration::from_secs(20)) {
+                        Ok(done) => done,
+                        Err(RecvTimeoutError::Timeout) => panic!("{case}: 上限を超えて待っている"),
+                        Err(RecvTimeoutError::Disconnected) => {
+                            std::panic::resume_unwind(worker.join().unwrap_err())
+                        }
+                    };
+
+                    assert!(!done, "{case}");
                 }
             },
         );
