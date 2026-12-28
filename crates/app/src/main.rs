@@ -22,7 +22,7 @@ fn main() {
     let hidden = std::env::args().any(|a| a == "--hidden");
     let (config, warning) = match config::Config::load() {
         config::Loaded::Ready(config, warning) => (config, warning),
-        // 読めるまで待つ。利用者が終了を選んだら、起動せずに終わる
+        // 設定を読めるまで待つ。読めないままウィンドウが閉じたら、起動せずに終わる
         config::Loaded::Blocked(blocked) => match unlock::wait(blocked) {
             Some(x) => x,
             None => return,

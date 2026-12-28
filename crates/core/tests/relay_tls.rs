@@ -1,9 +1,9 @@
-//! 中継への TLS の接続に失敗したとき、画面に出す状態を確かめる
+//! 中継への TLS の接続に失敗したときに画面に出す状態を確かめる
 //! 信頼する CA を環境変数 SSL_CERT_FILE で差し替えるため、それが効く Linux でだけ動く
 //!
 //! relay_tls/ のファイルは全てテスト専用で、次の手順で作った（鍵は P-256）
-//! - test-only-server.{crt,key}.der: `openssl req -newkey ec` で作った鍵と CSR を、`openssl ca -selfsign` で
-//!   自己署名した。CA:FALSE、DNS:localhost、期限は 2000 年から 2100 年まで。鍵は `openssl pkcs8 -topk8` で DER にした
+//! - test-only-server.{crt,key}.der: `openssl req -newkey ec` で鍵と CSR を作り、`openssl ca -selfsign` で
+//!   自己署名の証明書にした。CA:FALSE、DNS:localhost、期限は 2000 年から 2100 年まで。鍵は `openssl pkcs8 -topk8` で DER にした
 //! - test-only-unrelated-ca.crt: `openssl req -x509` で作った、サーバーの証明書と無関係な CA。鍵は捨てた
 #![cfg(target_os = "linux")]
 

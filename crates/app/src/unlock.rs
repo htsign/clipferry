@@ -6,11 +6,11 @@ use crate::ui;
 use eframe::egui::{self, RichText};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-/// 読み込めた設定と、知らせること
+/// 読み込めた設定と、利用者に知らせる文
 type Ready = (Box<Config>, Option<String>);
 
-/// 読めるまでウィンドウを出して待つ。利用者が終了を選ぶか閉じたら None
-/// ウィンドウを出せなければ、標準エラーに書いて終了コード 1 で終わる
+/// 設定を読めるまでウィンドウを出して待つ。読めないままウィンドウが閉じたら None
+/// ウィンドウを出せなければ、標準エラーに理由を書いて終了コード 1 で終わる
 pub fn wait(blocked: Blocked) -> Option<Ready> {
     let message = blocked.message();
     let mut ready = None;
@@ -86,7 +86,7 @@ impl Window<'_> {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Err(TryRecvError::Empty) => {}
-            // 待つ理由を失うので、続けずに終了する
+            // 読み込みのスレッドが異常終了すると、渡した `Blocked` も失われて待ち直せないので終了する
             Err(TryRecvError::Disconnected) => {
                 eprintln!("設定を読み込む処理が中断しました");
                 self.state = State::Done;
@@ -150,8 +150,8 @@ impl eframe::App for Window<'_> {
         if quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        // 閉じると決めた後に結果が届いても起動しない。eframe は閉じる要求の後にも ui を呼ぶ
-        // 「終了」が押される描画でボタンが消えないよう、結果は描いた後で受け取る
+        // eframe は閉じる要求の後にも `ui` を呼ぶので、その間に読み込みが終わっても起動しないようにする
+        // 描く前に読み込みの結果を受け取ると、その描画で「終了」が消えてクリックを逃すので、描いた後に受け取る
         if quit || ctx.input(|i| i.viewport().close_requested()) {
             self.state = State::Done;
         } else if let Some(load) = load {

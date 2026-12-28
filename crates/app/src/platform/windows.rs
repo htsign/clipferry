@@ -102,7 +102,7 @@ impl Vault {
     }
 }
 
-/// 守る手段を得られない理由。DPAPI は常に使えるので、値が無い
+/// 守る手段を得られない理由。DPAPI は常に使えるので、この型の値は存在しない
 pub enum Unavailable {}
 
 impl Unavailable {

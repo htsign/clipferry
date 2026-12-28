@@ -1,7 +1,10 @@
-//! 設定ファイル。履歴や受信ファイルと同じフォルダーに置く
-//! Linux は `$XDG_CONFIG_HOME/clipferry`（無ければ `~/.config/clipferry`）を使う
-//! Windows と `CLIPFERRY_HOME` を指定したときは、端末（マシン名とユーザー名の組）ごとのフォルダー `data/<端末名>` を使う
-//! Windows の `data` は exe と同じフォルダーに作り、書き込めない場所なら %APPDATA%\clipferry に作る
+//! 設定ファイルの読み書き。履歴と受信ファイルも、設定ファイルと同じフォルダーに置く
+//!
+//! フォルダーは、次のうち最初に当てはまるものを使う
+//! - 環境変数 `CLIPFERRY_HOME` があるとき: `$CLIPFERRY_HOME/data/<マシン名>+<ユーザー名>`
+//! - Linux: `$XDG_CONFIG_HOME/clipferry`（`XDG_CONFIG_HOME` が無いか絶対パスでなければ `~/.config/clipferry`）
+//! - Windows: exe と同じフォルダーの `data\<マシン名>+<ユーザー名>`
+//!   （書き込めなければ `%APPDATA%\clipferry\data\<マシン名>+<ユーザー名>`）
 
 use crate::platform;
 use base64::Engine as _;
@@ -120,7 +123,7 @@ pub enum Loaded {
     Blocked(Blocked),
 }
 
-/// 読めるまで何も書かずに待つ状態
+/// 設定を読めるまで何も書かずに待つ状態
 pub struct Blocked {
     dir: PathBuf,
     why: Why,
@@ -249,10 +252,10 @@ impl Config {
             dir,
             vault,
         };
-        // マシン名とユーザー名が同じ別の PC や、再インストールした PC が開いた場合
+        // マシン名とユーザー名が同じ別の PC や、再インストールした PC がこの設定を開いた場合
         let undecryptable = secret.is_some() && c.secret.is_none();
         if reset || undecryptable {
-            // 同じ端末 ID が 2 台になるのを防ぐ
+            // 同じ端末 ID の端末が 2 台になるのを防ぐ
             c.settings.device_id = Id::random();
             c.settings.device_name = String::new();
             c.settings.relay_seq = -1;
@@ -313,11 +316,12 @@ fn settings_path(dir: &Path) -> PathBuf {
 enum Location {
     /// このフォルダーの直下に置く
     Direct(PathBuf),
-    /// 候補の下の端末ごとのフォルダーに置く
+    /// いずれかの候補の下に作る、端末ごとのフォルダーに置く
     PerDevice(Vec<PathBuf>),
 }
 
-/// `CLIPFERRY_HOME`、OS の保存先、exe のフォルダーと `APPDATA` の順に選ぶ
+/// `CLIPFERRY_HOME` があればそれを、無ければ OS の既定の保存先 `default_dir` を使う
+/// どちらも無ければ、exe のフォルダー、`APPDATA` の下の `clipferry` の順に候補にする
 fn choose_location(
     clipferry_home: Option<OsString>,
     default_dir: Option<PathBuf>,
@@ -362,7 +366,7 @@ fn writable(dir: &Path) -> bool {
 }
 
 fn device_folder(machine: &str, user: &str) -> String {
-    // マシン名（ホスト名）に `+` は使えないので最初の `+` で分かれ、違う組が同じ名前にならない
+    // `+` はマシン名（ホスト名）に使えず、最初の `+` が必ずユーザー名との境目になるので、組が違えばフォルダー名も違う
     let name = format!("{machine}+{user}").replace(['/', '\\'], "_");
     sanitize_path(&name).to_string_lossy().into_owned()
 }
@@ -571,7 +575,7 @@ mod tests {
         let path = dir.join("clipferry.json");
         let aside = dir.join("退避した設定");
         std::fs::rename(&path, &aside).unwrap();
-        // フォルダーにすると、どの OS でも読み込みが NotFound 以外で失敗する
+        // 設定ファイルのパスにフォルダーを置くと、どの OS でも読み込みが NotFound 以外のエラーで失敗する
         put(path.join("中のファイル"), "");
         let before = snapshot(&dir);
 

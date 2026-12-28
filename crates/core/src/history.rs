@@ -278,7 +278,7 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
 /// 一時ファイルに書いてから置き換える
 /// 残っている一時ファイルは消して作り直す
 /// Unix で保存したファイルは本人だけが読める
-/// 保存先フォルダーが無ければ作り、Unix では本人だけが読める
+/// 保存先フォルダーが無ければ作り、Unix では本人専用の権限にする
 pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(d) = path.parent() {
         create_private_dir(d)?;

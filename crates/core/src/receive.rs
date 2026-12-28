@@ -78,7 +78,7 @@ impl FileSink {
         let p = &self.paths[self.current];
         if let Some(d) = p.parent() {
             // サブフォルダーの権限は貼り付け先に写るので、本人専用にしない
-            // 親の `received/<ID>` が本人専用なので守られる
+            // 親の `received/<ID>` が本人専用なので、中のファイルは他の利用者に読まれない
             std::fs::create_dir_all(d)?;
         }
         self.file = Some(File::options().write(true).create_new(true).open(p)?);

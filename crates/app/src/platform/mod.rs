@@ -1,4 +1,4 @@
-//! OS に依存する処理。Windows 以外でまだ実装していないものは stub の仮実装を使う
+//! OS に依存する処理。Windows 以外では、まだ実装していない処理の代わりに stub の仮実装を使う
 
 use std::path::PathBuf;
 
