@@ -1,8 +1,12 @@
-//! Windows の DIB（BITMAPINFOHEADER 以降）と PNG の変換
+//! 届いた画像の展開と PNG への変換
+//! DIB（BITMAPINFOHEADER 以降）との変換は Windows のクリップボードだけで使う
 
+#[cfg(any(windows, test))]
+use image::DynamicImage;
+#[cfg(any(windows, test))]
 use image::codecs::bmp::BmpDecoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{DynamicImage, ImageEncoder, ImageReader, ImageResult, Limits, RgbaImage};
+use image::{ImageEncoder, ImageReader, ImageResult, Limits, RgbaImage};
 use std::io::Cursor;
 
 /// 届いた画像を開く。展開後の大きさに上限を設ける
@@ -29,6 +33,7 @@ pub fn encode_png(img: &RgbaImage) -> ImageResult<Vec<u8>> {
 }
 
 /// CF_DIB の透明度は信用できない（0 で埋めるアプリが多い）ため、不透明として扱う
+#[cfg(any(windows, test))]
 pub fn to_png(dib: &[u8]) -> ImageResult<Vec<u8>> {
     let img = DynamicImage::from_decoder(BmpDecoder::new_without_file_header(Cursor::new(dib))?)?
         .into_rgb8();
@@ -44,6 +49,7 @@ pub fn to_png(dib: &[u8]) -> ImageResult<Vec<u8>> {
 }
 
 /// 32 ビットの CF_DIB。透明な部分は白にする
+#[cfg(any(windows, test))]
 pub fn from_rgba(img: &RgbaImage) -> Vec<u8> {
     let (w, h) = img.dimensions();
     let mut out = Vec::with_capacity(40 + (w * h * 4) as usize);

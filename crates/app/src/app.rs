@@ -6,6 +6,7 @@ use clipferry_core::clip::Content;
 use clipferry_core::engine::lock;
 use clipferry_core::{Clip, Engine, Event, Id, Kind, Payload, Settings};
 use eframe::egui;
+use image::ImageResult;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -127,16 +128,15 @@ impl App {
                         mime: "image/png".into(),
                         data,
                     },
-                    RawClip::Dib(d) => match crate::dib::to_png(&d) {
-                        Ok(data) => Content::Image {
-                            mime: "image/png".into(),
-                            data,
-                        },
-                        Err(e) => {
-                            self.engine()
-                                .log(format!("コピーされた画像を読めません: {e}"));
-                            return;
-                        }
+                    #[cfg(windows)]
+                    RawClip::Dib(d) => match self.copied_image(crate::dib::to_png(&d)) {
+                        Some(c) => c,
+                        None => return,
+                    },
+                    #[cfg(not(windows))]
+                    RawClip::Image(b) => match self.copied_image(convert_to_png(&b)) {
+                        Some(c) => c,
+                        None => return,
                     },
                 };
                 if let Err(e) = self.engine().local_copy(content) {
@@ -155,6 +155,22 @@ impl App {
                 if let Err(e) = r {
                     self.engine().log(format!("設定を保存できません: {e}"));
                 }
+            }
+        }
+    }
+
+    /// PNG への変換の結果を履歴の内容にする
+    /// 失敗ならログに出して None を返す
+    fn copied_image(&self, png: ImageResult<Vec<u8>>) -> Option<Content> {
+        match png {
+            Ok(data) => Some(Content::Image {
+                mime: "image/png".into(),
+                data,
+            }),
+            Err(e) => {
+                self.engine()
+                    .log(format!("コピーされた画像を読めません: {e}"));
+                None
             }
         }
     }
@@ -247,21 +263,42 @@ impl App {
     }
 }
 
+#[cfg(not(windows))]
+fn convert_to_png(b: &[u8]) -> ImageResult<Vec<u8>> {
+    crate::dib::encode_png(&crate::dib::decode(b)?)
+}
+
+#[cfg(windows)]
+fn set_image(b: &[u8]) -> Result<SetClip, String> {
+    let img = crate::dib::decode(b).map_err(|e| e.to_string())?;
+    let png = if b.starts_with(b"\x89PNG") {
+        b.to_vec()
+    } else {
+        crate::dib::encode_png(&img).map_err(|e| e.to_string())?
+    };
+    Ok(SetClip::Image {
+        png,
+        dib: crate::dib::from_rgba(&img),
+    })
+}
+
+/// PNG は展開せずに構造だけを確かめ、末尾の余りを落とす
+#[cfg(not(windows))]
+fn set_image(b: &[u8]) -> Result<SetClip, String> {
+    let png = if b.starts_with(b"\x89PNG") {
+        crate::dib::trim_png(b)
+            .ok_or("PNG が壊れています")?
+            .to_vec()
+    } else {
+        convert_to_png(b).map_err(|e| e.to_string())?
+    };
+    Ok(SetClip::Image { png })
+}
+
 fn to_set_clip(c: &Clip) -> Result<SetClip, String> {
     Ok(match (&c.header.kind, &c.payload) {
         (Kind::Text, _) => SetClip::Text(c.text().unwrap_or_default().to_owned()),
-        (Kind::Image, Payload::Bytes(b)) => {
-            let img = crate::dib::decode(b).map_err(|e| e.to_string())?;
-            let png = if b.starts_with(b"\x89PNG") {
-                b.to_vec()
-            } else {
-                crate::dib::encode_png(&img).map_err(|e| e.to_string())?
-            };
-            SetClip::Image {
-                png,
-                dib: crate::dib::from_rgba(&img),
-            }
-        }
+        (Kind::Image, Payload::Bytes(b)) => set_image(b)?,
         (_, Payload::Files { tops, .. }) => {
             let tops: Vec<_> = tops.iter().filter(|p| p.exists()).cloned().collect();
             if tops.is_empty() {
@@ -305,6 +342,123 @@ pub fn preview(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::config::tests::open_volatile;
+    use clipferry_core::{Header, Item};
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    fn encode(img: &RgbImage, format: ImageFormat) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    fn sample() -> RgbImage {
+        RgbImage::from_fn(5, 3, |x, y| Rgb([x as u8 * 50, y as u8 * 80, 200]))
+    }
+
+    fn received_image(mime: &str, data: &[u8]) -> Clip {
+        let size = data.len() as u64;
+        Clip {
+            header: Header {
+                id: Id([1; 16]),
+                origin: Id([2; 16]),
+                origin_name: String::new(),
+                ts: 0,
+                kind: Kind::Image,
+                items: vec![Item {
+                    name: String::new(),
+                    mime: mime.into(),
+                    size,
+                }],
+                size,
+                catchup: false,
+            },
+            payload: Payload::Bytes(data.into()),
+        }
+    }
+
+    fn png_to_set(c: &Clip) -> Vec<u8> {
+        match to_set_clip(c) {
+            Ok(SetClip::Image { png, .. }) => png,
+            Ok(_) => panic!("画像として入れない"),
+            Err(e) => panic!("画像を入れられない: {e}"),
+        }
+    }
+
+    #[test]
+    fn 受信した_png_は展開せず末尾の余りだけ落として入れる() {
+        // 幅が dib::decode の上限を超えるので、展開すると失敗する
+        let png = encode(&RgbImage::new(20_001, 1), ImageFormat::Png);
+
+        let mut long = png.clone();
+        long.extend_from_slice(&[0; 13]);
+
+        let set = png_to_set(&received_image("image/png", &long));
+
+        assert!(set == png, "受け取った PNG から余りだけを除いて入れる");
+    }
+
+    #[test]
+    fn 受信した_png_以外の画像は同じ画素の_png_にして入れる() {
+        let bmp = encode(&sample(), ImageFormat::Bmp);
+
+        let set = png_to_set(&received_image("image/bmp", &bmp));
+
+        let decoded = image::load_from_memory_with_format(&set, ImageFormat::Png).unwrap();
+        assert_eq!(
+            decoded.into_rgba8(),
+            DynamicImage::from(sample()).into_rgba8()
+        );
+    }
+
+    #[test]
+    fn 受信した画像が壊れていれば入れない() {
+        let png = encode(&sample(), ImageFormat::Png);
+
+        let set = to_set_clip(&received_image("image/png", &png[..png.len() / 2]));
+
+        assert!(set.is_err());
+    }
+
+    #[test]
+    fn コピーされた_png_以外の画像は同じ画素の_png_にして履歴に入れる() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = open_volatile(d.path());
+        config.settings.lan_enabled = false;
+        let (app, _ui_rx) = App::start(config, None).unwrap();
+        let bmp = encode(&sample(), ImageFormat::Bmp);
+
+        app.run_job(Job::Copied(RawClip::Image(bmp)));
+
+        let entries = app.engine().snapshot().entries;
+        assert_eq!(entries.len(), 1);
+        let clip = &entries[0].clip;
+        assert_eq!(clip.header.items[0].mime, "image/png");
+        let png = clip.bytes().unwrap();
+        let decoded = image::load_from_memory_with_format(png, ImageFormat::Png).unwrap();
+        assert_eq!(
+            decoded.into_rgba8(),
+            DynamicImage::from(sample()).into_rgba8()
+        );
+    }
+
+    #[test]
+    fn コピーされた_png_以外の画像が壊れていれば履歴に入れない() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = open_volatile(d.path());
+        config.settings.lan_enabled = false;
+        let (app, _ui_rx) = App::start(config, None).unwrap();
+
+        app.run_job(Job::Copied(RawClip::Image(b"broken".to_vec())));
+
+        let snap = app.engine().snapshot();
+        assert!(snap.entries.is_empty());
+        assert!(
+            snap.log
+                .iter()
+                .any(|(_, m)| m.contains("コピーされた画像を読めません"))
+        );
+    }
 
     #[test]
     fn 履歴を記録する設定でも秘密を保存しない間は起動後も設定の変更後もディスクに記録しない() {

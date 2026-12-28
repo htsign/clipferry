@@ -7,7 +7,11 @@ pub enum RawClip {
     Text(String),
     Files(Vec<PathBuf>),
     Png(Vec<u8>),
+    #[cfg(windows)]
     Dib(Vec<u8>),
+    /// PNG 以外の形式で符号化された画像（JPEG 等）
+    #[cfg(not(windows))]
+    Image(Vec<u8>),
 }
 
 /// クリップボードへ入れる内容
@@ -18,6 +22,7 @@ pub enum SetClip {
     Files(Vec<PathBuf>),
     Image {
         png: Vec<u8>,
+        #[cfg(windows)]
         dib: Vec<u8>,
     },
 }
