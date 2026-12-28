@@ -8,6 +8,8 @@ pub trait MasterStore {
     fn create(&self, id: &str, key: &[u8; 32]) -> Create;
     /// `id` の項目の削除を試みる。失敗は知らせない
     fn delete(&self, id: &str);
+    /// `id` の項目を読めるように、ロックの解除を利用者に求める。解除できたら true
+    fn unlock(&self, id: &str) -> bool;
 }
 
 pub enum Find {
@@ -111,6 +113,16 @@ pub enum Unavailable {
 }
 
 impl Unavailable {
+    /// 保管先に繋がらないのが理由か
+    pub fn no_provider(&self) -> bool {
+        matches!(self, Self::NoProvider(_))
+    }
+
+    /// 保管先のロックが理由か
+    pub fn locked(&self) -> bool {
+        matches!(self, Self::Locked)
+    }
+
     /// 画面に出す文
     pub fn message(&self) -> &'static str {
         match self {
@@ -165,6 +177,22 @@ pub(super) fn resolve(
     }
 }
 
+/// `resolve` と同じように守り方を得る。記録した鍵がロック中なら、解除を求めてから取り出し直す
+pub(super) fn resolve_unlocking(
+    protection: Option<&Value>,
+    store: &dyn MasterStore,
+) -> Result<Vault, Unavailable> {
+    let resolved = resolve(protection, store);
+    if let Err(Unavailable::Locked) = resolved
+        && let Some(Ok(Protection::SecretService { id, .. })) =
+            protection.map(Protection::deserialize)
+        && store.unlock(&id)
+    {
+        return resolve(protection, store);
+    }
+    resolved
+}
+
 /// 鍵を作って保管先に置く。置けなければ、秘密を保存しない `Vault::Volatile` を返す
 fn create(store: &dyn MasterStore) -> Vault {
     let id = hex(&random::<16>());
@@ -199,7 +227,7 @@ mod tests {
     use super::*;
     use clipferry_core::crypto::unhex;
     use serde_json::json;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
     const ID: &str = "00112233445566778899aabbccddeeff";
@@ -265,6 +293,48 @@ mod tests {
                 items.borrow_mut().remove(id);
             }
         }
+
+        fn unlock(&self, _: &str) -> bool {
+            panic!("ロックの解除を求めている");
+        }
+    }
+
+    /// ロックの解除を求められる保管先
+    struct LockableStore {
+        locked: Cell<bool>,
+        /// 利用者が解除を許すか
+        allows: bool,
+        has_item: bool,
+        /// 解除を求められた項目の ID
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl MasterStore for LockableStore {
+        fn find(&self, id: &str) -> Find {
+            if self.locked.get() {
+                Find::Locked
+            } else if self.has_item && id == ID {
+                Find::Key(KEY)
+            } else {
+                Find::Missing
+            }
+        }
+
+        fn create(&self, _: &str, _: &[u8; 32]) -> Create {
+            panic!("新しい鍵を作っている");
+        }
+
+        fn delete(&self, _: &str) {
+            panic!("項目を削除している");
+        }
+
+        fn unlock(&self, id: &str) -> bool {
+            self.asked.borrow_mut().push(id.to_owned());
+            if self.allows {
+                self.locked.set(false);
+            }
+            self.allows
+        }
     }
 
     #[derive(Debug, PartialEq)]
@@ -275,7 +345,11 @@ mod tests {
     }
 
     fn outcome(protection: Option<&Value>, store: &FakeStore) -> Outcome {
-        match resolve(protection, store) {
+        describe(resolve(protection, store))
+    }
+
+    fn describe(resolved: Result<Vault, Unavailable>) -> Outcome {
+        match resolved {
             Ok(Vault::Volatile(why)) => Outcome::Volatile(why),
             Ok(Vault::Master { key, protection }) => Outcome::Master {
                 key,
@@ -413,6 +487,58 @@ mod tests {
             unreachable!();
         };
         assert!(items.borrow().is_empty(), "読み戻せなかった項目は残さない");
+    }
+
+    #[test]
+    fn 記録した鍵がロック中のときだけ解除を求めて取り出し直す() {
+        let record = json!({"kind": "secret-service", "v": 1, "id": ID});
+        let got_key = || Outcome::Master {
+            key: KEY,
+            record: record.clone(),
+        };
+        for (case, locked, allows, has_item, want, want_asked) in [
+            ("ロック中でない", false, true, true, got_key(), &[][..]),
+            (
+                "ロック中で解除できる",
+                true,
+                true,
+                true,
+                got_key(),
+                &[ID][..],
+            ),
+            (
+                "ロック中で解除を断られる",
+                true,
+                false,
+                true,
+                Outcome::Unavailable(Unavailable::Locked),
+                &[ID][..],
+            ),
+            (
+                "解除できたが記録した鍵が無い",
+                true,
+                true,
+                false,
+                Outcome::Unavailable(Unavailable::Missing),
+                &[ID][..],
+            ),
+        ] {
+            let store = LockableStore {
+                locked: Cell::new(locked),
+                allows,
+                has_item,
+                asked: RefCell::default(),
+            };
+
+            let got = describe(resolve_unlocking(Some(&record), &store));
+
+            assert_eq!(got, want, "{case}");
+            assert_eq!(
+                *store.asked.borrow(),
+                want_asked,
+                "{case}: 解除を求めた項目"
+            );
+        }
     }
 
     #[test]

@@ -17,8 +17,18 @@ pub use vault::{Unavailable, Vault};
 ///
 /// 返す関数を通した保管先への問い合わせは、最初の問い合わせから 5 秒を過ぎると全て失敗する
 pub fn opener() -> impl Fn(Option<&Value>) -> Result<Vault, Unavailable> {
-    let store = SecretService::new(Duration::from_secs(5));
+    let store = secret_service();
     move |protection| vault::resolve(protection, &store)
+}
+
+/// `opener` と同じだが、記録した鍵がロック中なら、解除を求めて利用者の返事を待つ
+pub fn unlocking_opener() -> impl Fn(Option<&Value>) -> Result<Vault, Unavailable> {
+    let store = secret_service();
+    move |protection| vault::resolve_unlocking(protection, &store)
+}
+
+fn secret_service() -> SecretService {
+    SecretService::new(Duration::from_secs(5))
 }
 
 pub fn computer_name() -> String {

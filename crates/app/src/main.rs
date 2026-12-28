@@ -23,7 +23,7 @@ fn main() {
     let (config, warning) = match config::Config::load() {
         config::Loaded::Ready(config, warning) => (config, warning),
         // 設定を読めるまで待つ。読めないままウィンドウが閉じたら、起動せずに終わる
-        config::Loaded::Blocked(blocked) => match unlock::wait(blocked) {
+        config::Loaded::Blocked(blocked) => match unlock::wait(blocked, hidden) {
             Some(x) => x,
             None => return,
         },

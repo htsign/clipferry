@@ -121,6 +121,14 @@ impl Vault {
 pub enum Unavailable {}
 
 impl Unavailable {
+    pub fn no_provider(&self) -> bool {
+        match *self {}
+    }
+
+    pub fn locked(&self) -> bool {
+        match *self {}
+    }
+
     pub fn message(&self) -> &'static str {
         match *self {}
     }
@@ -137,6 +145,11 @@ pub fn open_vault(_protection: Option<&serde_json::Value>) -> Result<Vault, Unav
 /// 設定ファイルの記録に合う守り方を得る関数を作る
 pub fn opener() -> impl Fn(Option<&serde_json::Value>) -> Result<Vault, Unavailable> {
     open_vault
+}
+
+/// DPAPI にはロックが無いので、`opener` と同じ
+pub fn unlocking_opener() -> impl Fn(Option<&serde_json::Value>) -> Result<Vault, Unavailable> {
+    opener()
 }
 
 fn dpapi(b: &[u8], seal: bool) -> io::Result<Vec<u8>> {

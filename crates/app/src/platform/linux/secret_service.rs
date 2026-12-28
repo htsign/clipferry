@@ -2,62 +2,71 @@ use super::vault::{Create, Find, MasterStore};
 use secret_service::{EncryptionType, Error, SecretService as Service};
 use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
-/// Secret Service (gnome-keyring 等) を使う、マスター鍵の保管先。コレクションの解錠と作成は頼まない
+/// Secret Service (gnome-keyring 等) を使う、マスター鍵の保管先。コレクションの作成は頼まない
 pub struct SecretService {
     limit: Duration,
-    /// 最初の問い合わせで決める、待つのをやめる時刻
-    deadline: OnceCell<Instant>,
+    /// 待つのをやめる時刻。無ければ次の問い合わせで決める
+    deadline: Cell<Option<Instant>>,
     runtime: OnceCell<Runtime>,
     /// 全ての問い合わせで使う接続
     /// 提供側には、項目を作った接続にしか中身を読ませないものがある
     service: OnceCell<Service<'static>>,
-    /// 使えない理由を標準エラーに書いたか
-    reported: Cell<bool>,
 }
 
 impl SecretService {
     /// `limit` は最初の問い合わせから数えた時間の上限
     /// 上限を過ぎた後の問い合わせは全て失敗する
+    /// ロックの解除を頼んだときは、解除が終わった後の最初の問い合わせから数え直す
     pub fn new(limit: Duration) -> Self {
         Self {
             limit,
-            deadline: OnceCell::new(),
+            deadline: Cell::new(None),
             runtime: OnceCell::new(),
             service: OnceCell::new(),
-            reported: Cell::new(false),
         }
     }
 
-    /// `query` を期限まで実行する。接続できないか期限が来たら、理由を `report` に渡す
+    /// `query` を期限まで実行する。接続できないか期限が来たら、理由を `report_unavailable` に渡す
     fn run<T>(
         &self,
         query: impl AsyncFnOnce(&Service<'static>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        let deadline = *self.deadline.get_or_init(|| Instant::now() + self.limit);
-        let result = self.runtime().and_then(|runtime| {
-            runtime.block_on(async {
-                let connected = async {
-                    let service = match self.service.get() {
-                        Some(service) => service,
-                        None => {
-                            let service = connect().await?;
-                            self.service.get_or_init(|| service)
-                        }
-                    };
-                    query(service).await
-                };
-                tokio::time::timeout_at(deadline.into(), connected)
-                    .await
-                    .unwrap_or_else(|_| Err(Failure::NoProvider("時間内に応答がありません".into())))
-            })
-        });
+        let deadline = self.deadline();
+        self.block_on(within(deadline, async {
+            query(self.service().await?).await
+        }))
+    }
+
+    fn deadline(&self) -> Instant {
+        let deadline = self
+            .deadline
+            .get()
+            .unwrap_or_else(|| Instant::now() + self.limit);
+        self.deadline.set(Some(deadline));
+        deadline
+    }
+
+    /// `future` をランタイムで終わりまで動かす。接続できないか時間切れなら、理由を `report_unavailable` に渡す
+    fn block_on<T>(&self, future: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
+        let result = self.runtime().and_then(|runtime| runtime.block_on(future));
         if let Err(Failure::NoProvider(reason)) = &result {
-            self.report(reason);
+            report_unavailable(reason);
         }
         result
+    }
+
+    /// 全ての問い合わせで使う接続。無ければ繋ぐ
+    async fn service(&self) -> Result<&Service<'static>, Failure> {
+        if let Some(service) = self.service.get() {
+            return Ok(service);
+        }
+        let service = connect().await?;
+        Ok(self.service.get_or_init(|| service))
     }
 
     /// 接続を動かすランタイム。無ければ作る
@@ -70,13 +79,6 @@ impl SecretService {
             .build()
             .map_err(|e| Failure::NoProvider(e.to_string()))?;
         Ok(self.runtime.get_or_init(|| runtime))
-    }
-
-    /// 使えない理由を標準エラーに 1 行で書く。2 回目からは何も書かない
-    fn report(&self, reason: &str) {
-        if !self.reported.replace(true) {
-            eprintln!("Secret Service を使えません: {}", reason.replace('\n', " "));
-        }
     }
 }
 
@@ -103,6 +105,32 @@ impl From<Error> for Failure {
     fn from(e: Error) -> Self {
         Self::Query(e)
     }
+}
+
+fn report_unavailable(reason: &str) {
+    report("Secret Service を使えません", reason);
+}
+
+/// `what` と `reason` を標準エラーに 1 行で書く
+/// このプロセスで最後に書いた行と同じなら、何も書かない
+/// 自動の再試行で同じ行が並ばないようにする
+fn report(what: &str, reason: &str) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let line = format!("{what}: {}", reason.replace('\n', " "));
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if *last != line {
+        eprintln!("{line}");
+        *last = line;
+    }
+}
+
+async fn within<T>(
+    deadline: Instant,
+    query: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    tokio::time::timeout_at(deadline.into(), query)
+        .await
+        .unwrap_or_else(|_| Err(Failure::NoProvider("時間内に応答がありません".into())))
 }
 
 async fn connect() -> Result<Service<'static>, Failure> {
@@ -161,6 +189,27 @@ async fn create(service: &Service<'_>, id: &str, key: &[u8; 32]) -> Result<Creat
     Ok(Create::Done)
 }
 
+/// `id` の項目のロックの解除を頼む。項目が見つからなければ、既定のコレクションの解除を頼む
+///
+/// 解除するものを探す問い合わせは `deadline` で打ち切る
+/// 解除を頼んだ後は、提供側の画面で利用者が返事をするまで打ち切らずに待つ
+async fn unlock(service: &Service<'_>, id: &str, deadline: Instant) -> Result<(), Failure> {
+    let found = within(deadline, async {
+        Ok(service.search_items(search_attributes(id)).await?)
+    })
+    .await?;
+    if let Some(item) = found.locked.first() {
+        item.unlock().await?;
+    } else if found.unlocked.is_empty() {
+        let collection = within(deadline, async {
+            Ok(service.get_default_collection().await?)
+        })
+        .await?;
+        collection.unlock().await?;
+    }
+    Ok(())
+}
+
 async fn delete(service: &Service<'_>, id: &str) -> Result<(), Failure> {
     for item in service.search_items(search_attributes(id)).await?.unlocked {
         item.delete().await?;
@@ -177,7 +226,7 @@ impl MasterStore for SecretService {
                     // 画面には「繋がりません」としか出ないので、ここでも理由を書く
                     Failure::Query(e) => {
                         let reason = e.to_string();
-                        self.report(&reason);
+                        report_unavailable(&reason);
                         reason
                     }
                 })
@@ -194,6 +243,20 @@ impl MasterStore for SecretService {
 
     fn delete(&self, id: &str) {
         let _ = self.run(async |service| delete(service, id).await);
+    }
+
+    fn unlock(&self, id: &str) -> bool {
+        let deadline = self.deadline();
+        let result = self.block_on(async {
+            let service = within(deadline, self.service()).await?;
+            unlock(service, id, deadline).await
+        });
+        // 利用者の返事を待った時間のせいで、後の取り出しが時間切れにならないようにする
+        self.deadline.set(None);
+        if let Err(Failure::Query(e)) = &result {
+            report("ロックを解除できません", &e.to_string());
+        }
+        result.is_ok()
     }
 }
 

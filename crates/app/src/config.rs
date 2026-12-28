@@ -138,6 +138,7 @@ pub struct Blocked {
 enum Why {
     File(std::io::Error),
     Vault(platform::Unavailable),
+    Interrupted,
 }
 
 impl Blocked {
@@ -149,27 +150,63 @@ impl Blocked {
                 settings_path(&self.dir).display()
             ),
             Why::Vault(u) => u.message().to_owned(),
+            Why::Interrupted => "設定を読み込む処理が中断しました".to_owned(),
         }
     }
 
-    /// `reset` で作り直せるか。設定ファイル自体を読めないときは false
+    /// 保管先に繋がらないので待っているか
+    pub fn no_provider(&self) -> bool {
+        matches!(&self.why, Why::Vault(u) if u.no_provider())
+    }
+
+    /// 保管先がロックされているので待っているか
+    pub fn locked(&self) -> bool {
+        matches!(&self.why, Why::Vault(u) if u.locked())
+    }
+
+    /// 設定ファイルを読めないので待っているか
+    pub fn unreadable(&self) -> bool {
+        matches!(self.why, Why::File(_))
+    }
+
+    /// 読み込みの処理が中断したときに使う、同じフォルダーの待つ状態
+    pub fn interrupted(&self) -> Self {
+        Self {
+            dir: self.dir.clone(),
+            why: Why::Interrupted,
+        }
+    }
+
+    /// `reset` で作り直せるか。設定ファイル自体を読めないときと、読み込みが中断したときは false
     pub fn can_reset(&self) -> bool {
         matches!(self.why, Why::Vault(_))
     }
 
     /// ファイルの読み込みからやり直す
+    /// 設定ファイルが無いか JSON として読めなければ、何も書かずに待つ状態を返す
     pub fn retry(self, opener: &Opener) -> Loaded {
-        Config::open(self.dir, opener)
+        Config::read(self.dir, opener, Origin::Retry)
     }
 
     /// 秘密と端末固有の値を捨てて作り直す。他の設定は残す
     pub fn reset(self, opener: &Opener) -> Loaded {
-        Config::read(self.dir, opener, true)
+        Config::read(self.dir, opener, Origin::Reset)
     }
 }
 
 /// 設定の秘密を守る手段を得る関数
 type Opener = dyn Fn(Option<&serde_json::Value>) -> Result<platform::Vault, platform::Unavailable>;
+
+/// 設定を読み込むきっかけ
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    /// 起動
+    Start,
+    /// 待つ状態からの再試行
+    Retry,
+    /// 秘密と端末固有の値を捨てる作り直し
+    Reset,
+}
 
 impl Config {
     pub fn load() -> Loaded {
@@ -200,24 +237,35 @@ impl Config {
 
     /// `dir` の直下から読み込む
     fn open(dir: PathBuf, opener: &Opener) -> Loaded {
-        Self::read(dir, opener, false)
+        Self::read(dir, opener, Origin::Start)
     }
 
-    /// `reset` が true なら、秘密と端末固有の値を捨てて作り直す
-    fn read(dir: PathBuf, opener: &Opener, reset: bool) -> Loaded {
+    fn read(dir: PathBuf, opener: &Opener, origin: Origin) -> Loaded {
+        let reset = origin == Origin::Reset;
         let path = settings_path(&dir);
         let mut warn = None;
         let mut file = match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                let bak = path.with_extension("json.broken");
-                let _ = std::fs::rename(&path, &bak);
-                warn = Some(format!(
-                    "設定ファイルを読めなかったため初期化しました（元のファイル: {}）: {e}",
-                    bak.display()
-                ));
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(file) => file,
+                Err(e) if origin == Origin::Retry => {
+                    return Loaded::Blocked(Blocked {
+                        dir,
+                        why: Why::File(e.into()),
+                    });
+                }
+                Err(e) => {
+                    let bak = path.with_extension("json.broken");
+                    let _ = std::fs::rename(&path, &bak);
+                    warn = Some(format!(
+                        "設定ファイルを読めなかったため初期化しました（元のファイル: {}）: {e}",
+                        bak.display()
+                    ));
+                    File::default()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && origin != Origin::Retry => {
                 File::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => File::default(),
+            }
             Err(e) => {
                 return Loaded::Blocked(Blocked {
                     dir,
@@ -428,14 +476,16 @@ pub(crate) mod tests {
     }
 
     #[cfg(windows)]
-    use platform::open_vault as test_vault;
+    pub(crate) use platform::open_vault as test_vault;
 
     #[cfg(not(windows))]
     const MASTER_ID: &str = "00112233445566778899aabbccddeeff";
 
     /// 固定のマスター鍵で守る
     #[cfg(not(windows))]
-    fn test_vault(_: Option<&serde_json::Value>) -> Result<platform::Vault, platform::Unavailable> {
+    pub(crate) fn test_vault(
+        _: Option<&serde_json::Value>,
+    ) -> Result<platform::Vault, platform::Unavailable> {
         Ok(platform::Vault::Master {
             key: [9; 32],
             protection: platform::Protection::SecretService {
@@ -451,14 +501,14 @@ pub(crate) mod tests {
         serde_json::json!({"kind": "secret-service", "v": 1, "id": MASTER_ID})
     }
 
-    fn ready(loaded: Loaded) -> Config {
+    pub(crate) fn ready(loaded: Loaded) -> Config {
         let Loaded::Ready(config, _) = loaded else {
             panic!("設定を読み込めない");
         };
         *config
     }
 
-    fn blocked(loaded: Loaded) -> Blocked {
+    pub(crate) fn blocked(loaded: Loaded) -> Blocked {
         let Loaded::Blocked(blocked) = loaded else {
             panic!("読めるまで待つ状態にならない");
         };
@@ -467,6 +517,10 @@ pub(crate) mod tests {
 
     fn load_from(bases: &[PathBuf], device: &str) -> Config {
         ready(Config::load_from(bases, device, &test_vault))
+    }
+
+    pub(crate) fn open_with(dir: &Path, opener: &Opener) -> Loaded {
+        Config::open(dir.to_path_buf(), opener)
     }
 
     fn open(dir: PathBuf) -> Config {
@@ -659,6 +713,48 @@ pub(crate) mod tests {
         assert_eq!(again.settings.device_id, saved.settings.device_id);
         assert_eq!(again.secret, Some([1; 32]));
         assert_eq!(again.history_key, saved.history_key);
+    }
+
+    #[test]
+    fn 待っている間に設定ファイルが無くなるか壊れても作り直さずに待ち読めれば元のまま読める() {
+        for (case, body) in [("無い", None), ("JSON として読めない", Some("{"))] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().to_path_buf();
+            let saved = open(dir.clone());
+            let path = dir.join("clipferry.json");
+            let original = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            // 設定ファイルのパスにフォルダーを置くと、どの OS でも読み込みに失敗して待つ状態になる
+            std::fs::create_dir(&path).unwrap();
+            let waiting = blocked(Config::open(dir.clone(), &test_vault));
+            std::fs::remove_dir(&path).unwrap();
+            if let Some(body) = body {
+                std::fs::write(&path, body).unwrap();
+            }
+            let before = snapshot(&dir);
+
+            let retried = waiting.retry(&test_vault);
+
+            let Loaded::Blocked(still) = retried else {
+                panic!("{case}: 待ち続けずに起動する");
+            };
+            assert_eq!(snapshot(&dir), before, "{case}: 保存先のファイルを変えない");
+            let message = still.message();
+            assert!(
+                message.starts_with("設定ファイルを読めません\n"),
+                "{case}: {message}"
+            );
+            assert!(!still.can_reset(), "{case}: 作り直させない");
+
+            std::fs::write(&path, &original).unwrap();
+            let again = ready(still.retry(&test_vault));
+
+            assert_eq!(
+                again.settings.device_id, saved.settings.device_id,
+                "{case}: 端末 ID"
+            );
+            assert_eq!(again.history_key, saved.history_key, "{case}: 履歴の鍵");
+        }
     }
 
     #[test]
