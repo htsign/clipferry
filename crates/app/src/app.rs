@@ -44,7 +44,7 @@ impl App {
         let (ui_tx, ui_rx) = channel();
         let (jobs, job_rx) = channel();
         let (settings, secret, key, data, hkey) = (
-            config.settings.clone(),
+            config.engine_settings(),
             config.secret,
             config.relay_key.clone(),
             config.data_dir(),
@@ -200,18 +200,19 @@ impl App {
         secret: Option<[u8; 32]>,
         relay_key: String,
     ) {
-        let hotkey_changed;
+        let (hotkey_changed, engine_settings);
         {
             let mut c = lock(&self.config);
             hotkey_changed = c.ui.hotkey != ui.hotkey;
             let seq = c.settings.relay_seq;
-            c.settings = settings.clone();
+            c.settings = settings;
             c.settings.relay_seq = seq;
             c.ui = ui;
             c.secret = secret;
             c.relay_key = relay_key.clone();
+            engine_settings = c.engine_settings();
         }
-        self.engine().configure(settings, secret, relay_key);
+        self.engine().configure(engine_settings, secret, relay_key);
         if hotkey_changed {
             platform::reload_hotkey();
         }
@@ -298,4 +299,32 @@ pub fn preview(s: &str, max: usize) -> String {
         }
     }
     out
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+    use crate::config::tests::open_volatile;
+
+    #[test]
+    fn 履歴を記録する設定でも秘密を保存しない間は起動後も設定の変更後もディスクに記録しない() {
+        let d = tempfile::tempdir().unwrap();
+        let history = d.path().join("history");
+        let mut config = open_volatile(d.path());
+        config.settings.history_persist = true;
+        config.settings.lan_enabled = false;
+        let (settings, ui) = (config.settings.clone(), config.ui.clone());
+
+        let (app, _ui_rx) = App::start(config, None).unwrap();
+        let copied = app.engine().local_copy(Content::Text("起動後".into()));
+
+        assert!(copied.unwrap(), "コピーした内容を受け付ける");
+        assert!(!history.exists(), "起動後のコピーを書かない");
+
+        app.update(settings, ui, None, String::new());
+        let copied = app.engine().local_copy(Content::Text("変更後".into()));
+
+        assert!(copied.unwrap(), "コピーした内容を受け付ける");
+        assert!(!history.exists(), "設定の変更後のコピーを書かない");
+    }
 }

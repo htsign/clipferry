@@ -100,6 +100,21 @@ impl Vault {
     pub fn open(&self, _field: &str, sealed: &[u8]) -> Option<Vec<u8>> {
         dpapi(sealed, false).ok()
     }
+
+    /// 設定ファイルに書く、秘密の守り方の記録。DPAPI は記録が要らない
+    pub fn protection(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// 秘密と履歴をディスクに残せるか
+    pub fn saves(&self) -> bool {
+        true
+    }
+
+    /// 保存できない間に画面に出す文。DPAPI では常に保存できる
+    pub fn notice(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 守る手段を得られない理由。DPAPI は常に使えるので、この型の値は存在しない
@@ -111,7 +126,7 @@ impl Unavailable {
     }
 }
 
-pub fn open_vault() -> Result<Vault, Unavailable> {
+pub fn open_vault(_protection: Option<&serde_json::Value>) -> Result<Vault, Unavailable> {
     Ok(Vault)
 }
 

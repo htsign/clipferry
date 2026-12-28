@@ -1,8 +1,36 @@
 mod dirs;
+mod vault;
 
+use serde_json::Value;
 use std::ffi::OsStr;
+use vault::{Create, Find, MasterStore};
 
 pub use dirs::default_dir;
+#[cfg(test)]
+pub use vault::{NoStore, Protection};
+pub use vault::{Unavailable, Vault};
+
+/// 常に「無い」と答える保管先
+struct NoProvider;
+
+impl NoProvider {
+    const REASON: &str = "Secret Service に接続できません";
+}
+
+impl MasterStore for NoProvider {
+    fn find(&self, _id: &str) -> Find {
+        Find::NoProvider(Self::REASON.into())
+    }
+
+    fn create(&self, _id: &str, _key: &[u8; 32]) -> Create {
+        Create::NoProvider(Self::REASON.into())
+    }
+}
+
+/// 設定ファイルの記録 `protection` に合う守り方を得る
+pub fn open_vault(protection: Option<&Value>) -> Result<Vault, Unavailable> {
+    vault::resolve(protection, &NoProvider)
+}
 
 pub fn computer_name() -> String {
     machine_or_default(&gethostname::gethostname())

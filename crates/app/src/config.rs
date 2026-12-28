@@ -100,10 +100,13 @@ impl Default for UiSettings {
 struct File {
     settings: Settings,
     ui: UiSettings,
-    /// 以下 3 つは DPAPI で暗号化してある。同じ PC の同じユーザーでしか読めない
+    /// 以下 3 つは `Vault` で暗号化してある
     secret: String,
     relay_key: String,
     history_key: String,
+    /// 上の 3 つの守り方の記録
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection: Option<serde_json::Value>,
 }
 
 pub struct Config {
@@ -164,7 +167,7 @@ impl Blocked {
 }
 
 /// 設定の秘密を守る手段を得る関数
-type Opener = dyn Fn() -> Result<platform::Vault, platform::Unavailable>;
+type Opener = dyn Fn(Option<&serde_json::Value>) -> Result<platform::Vault, platform::Unavailable>;
 
 impl Config {
     pub fn load() -> Loaded {
@@ -219,7 +222,20 @@ impl Config {
                 });
             }
         };
-        let vault = match opener() {
+        let nothing_to_protect =
+            file.secret.is_empty() && file.relay_key.is_empty() && !file.settings.history_persist;
+        // 作り直すときは、記録した鍵を使わない
+        let record = file.protection.as_ref().filter(|_| !reset);
+        // 守るものが無ければ、記録した鍵を得られなくても待たずに新しく作る
+        // 得られるときは使い続け、起動のたびに保管先の項目が増えないようにする
+        let opened = opener(record).or_else(|e| {
+            if nothing_to_protect {
+                opener(None)
+            } else {
+                Err(e)
+            }
+        });
+        let vault = match opened {
             Ok(v) => v,
             Err(e) => {
                 return Loaded::Blocked(Blocked {
@@ -276,30 +292,43 @@ impl Config {
         Loaded::Ready(Box::new(c), warn)
     }
 
+    /// エンジンに渡す設定。秘密を保存できない間は、履歴をメモリだけに置かせる
+    pub fn engine_settings(&self) -> Settings {
+        let mut settings = self.settings.clone();
+        settings.history_persist &= self.vault.saves();
+        settings
+    }
+
+    /// 秘密を保存できない間に、画面に出す文
+    pub fn unsaved_notice(&self) -> Option<String> {
+        self.vault.notice()
+    }
+
     /// 設定・履歴・受信ファイルを置くフォルダー
     pub fn data_dir(&self) -> PathBuf {
         self.dir.clone()
     }
 
+    /// 秘密を保存できない間は、秘密と守り方の記録を書かない
     pub fn save(&self) -> std::io::Result<()> {
         let seal = |field: &str, b: &[u8]| -> std::io::Result<String> {
             Ok(STANDARD.encode(self.vault.seal(field, b)?))
         };
-        let f = File {
+        let mut f = File {
             settings: self.settings.clone(),
             ui: self.ui.clone(),
-            secret: self
-                .secret
-                .map(|s| seal("secret", &s))
-                .transpose()?
-                .unwrap_or_default(),
-            relay_key: if self.relay_key.is_empty() {
-                String::new()
-            } else {
-                seal("relay_key", self.relay_key.as_bytes())?
-            },
-            history_key: seal("history_key", &self.history_key)?,
+            ..File::default()
         };
+        if self.vault.saves() {
+            if let Some(secret) = self.secret {
+                f.secret = seal("secret", &secret)?;
+            }
+            if !self.relay_key.is_empty() {
+                f.relay_key = seal("relay_key", self.relay_key.as_bytes())?;
+            }
+            f.history_key = seal("history_key", &self.history_key)?;
+            f.protection = self.vault.protection();
+        }
         clipferry_core::history::write_atomic(
             &settings_path(&self.dir),
             &serde_json::to_vec_pretty(&f)?,
@@ -372,7 +401,7 @@ fn device_folder(machine: &str, user: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use clipferry_core::history::History;
     use std::collections::BTreeMap;
@@ -380,6 +409,30 @@ mod tests {
     fn put(path: PathBuf, body: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
+    }
+
+    #[cfg(windows)]
+    use platform::open_vault as test_vault;
+
+    #[cfg(not(windows))]
+    const MASTER_ID: &str = "00112233445566778899aabbccddeeff";
+
+    /// 固定のマスター鍵で守る
+    #[cfg(not(windows))]
+    fn test_vault(_: Option<&serde_json::Value>) -> Result<platform::Vault, platform::Unavailable> {
+        Ok(platform::Vault::Master {
+            key: [9; 32],
+            protection: platform::Protection::SecretService {
+                v: 1,
+                id: MASTER_ID.into(),
+            },
+        })
+    }
+
+    /// `test_vault` の守り方の記録
+    #[cfg(not(windows))]
+    fn test_record() -> serde_json::Value {
+        serde_json::json!({"kind": "secret-service", "v": 1, "id": MASTER_ID})
     }
 
     fn ready(loaded: Loaded) -> Config {
@@ -397,11 +450,11 @@ mod tests {
     }
 
     fn load_from(bases: &[PathBuf], device: &str) -> Config {
-        ready(Config::load_from(bases, device, &platform::open_vault))
+        ready(Config::load_from(bases, device, &test_vault))
     }
 
     fn open(dir: PathBuf) -> Config {
-        ready(Config::open(dir, &platform::open_vault))
+        ready(Config::open(dir, &test_vault))
     }
 
     /// `base` の下の全ファイル（相対パス → 中身）
@@ -579,13 +632,13 @@ mod tests {
         put(path.join("中のファイル"), "");
         let before = snapshot(&dir);
 
-        let waiting = blocked(Config::open(dir.clone(), &platform::open_vault));
+        let waiting = blocked(Config::open(dir.clone(), &test_vault));
 
         assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");
 
         std::fs::remove_dir_all(&path).unwrap();
         std::fs::rename(&aside, &path).unwrap();
-        let again = ready(waiting.retry(&platform::open_vault));
+        let again = ready(waiting.retry(&test_vault));
 
         assert_eq!(again.settings.device_id, saved.settings.device_id);
         assert_eq!(again.secret, Some([1; 32]));
@@ -605,7 +658,7 @@ mod tests {
             &serde_json::to_string(&old).unwrap(),
         );
 
-        let loaded = Config::open(d.path().to_path_buf(), &platform::open_vault);
+        let loaded = Config::open(d.path().to_path_buf(), &test_vault);
 
         let Loaded::Ready(new, warning) = loaded else {
             panic!("設定を読み込めない");
@@ -622,8 +675,186 @@ mod tests {
     }
 
     #[cfg(not(windows))]
-    fn no_vault() -> Result<platform::Vault, platform::Unavailable> {
+    fn no_vault(_: Option<&serde_json::Value>) -> Result<platform::Vault, platform::Unavailable> {
         Err(platform::Unavailable::NoProvider(String::new()))
+    }
+
+    /// 記録した鍵は得られないが、新しい鍵なら作れる
+    #[cfg(not(windows))]
+    fn new_vault_only(
+        protection: Option<&serde_json::Value>,
+    ) -> Result<platform::Vault, platform::Unavailable> {
+        match protection {
+            Some(_) => no_vault(protection),
+            None => test_vault(None),
+        }
+    }
+
+    /// 記録した鍵は得られるが、新しい鍵は作れない
+    #[cfg(not(windows))]
+    fn recorded_vault_only(
+        protection: Option<&serde_json::Value>,
+    ) -> Result<platform::Vault, platform::Unavailable> {
+        match protection {
+            Some(_) => test_vault(protection),
+            None => no_vault(protection),
+        }
+    }
+
+    /// 秘密を保存しない
+    #[cfg(not(windows))]
+    fn volatile_vault(
+        _: Option<&serde_json::Value>,
+    ) -> Result<platform::Vault, platform::Unavailable> {
+        Ok(platform::Vault::Volatile(platform::NoStore::NoProvider))
+    }
+
+    /// 秘密を保存しない状態で `dir` の設定を開く
+    #[cfg(not(windows))]
+    pub(crate) fn open_volatile(dir: &Path) -> Config {
+        ready(Config::open(dir.to_path_buf(), &volatile_vault))
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn マスター鍵で守って保存した秘密は読み取れず守り方の記録から元に戻せる() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut saved = open(dir.clone());
+        saved.secret = Some([1; 32]);
+        saved.relay_key = "中継のキー".into();
+
+        saved.save().unwrap();
+
+        let text = std::fs::read_to_string(dir.join("clipferry.json")).unwrap();
+        for (case, plain) in [
+            ("ペアリングキー", &[1; 32][..]),
+            ("中継のキー", saved.relay_key.as_bytes()),
+            ("履歴の鍵", &saved.history_key),
+        ] {
+            let bare = text.as_bytes().windows(plain.len()).any(|w| w == plain);
+            assert!(!bare, "{case}がそのまま現れない");
+            assert!(
+                !text.contains(&STANDARD.encode(plain)),
+                "{case}の Base64 が現れない"
+            );
+        }
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json.get("protection"), Some(&test_record()));
+
+        let again = ready(Config::open(dir, &|protection| {
+            if protection == Some(&test_record()) {
+                test_vault(protection)
+            } else {
+                no_vault(protection)
+            }
+        }));
+
+        assert_eq!(again.secret, Some([1; 32]));
+        assert_eq!(again.relay_key, "中継のキー");
+        assert_eq!(again.history_key, saved.history_key);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 秘密を保存しないときは設定だけを残しペアリング前の状態で開き直せる() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut saved = open_volatile(&dir);
+        saved.secret = Some([1; 32]);
+        saved.relay_key = "中継のキー".into();
+        saved.settings.device_name = "端末名".into();
+        saved.settings.history_persist = true;
+        saved.ui.notify = true;
+
+        saved.save().expect("秘密を保存しなくても設定は書ける");
+
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("clipferry.json")).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "settings": saved.settings,
+                "ui": saved.ui,
+                "secret": "",
+                "relay_key": "",
+                "history_key": "",
+            })
+        );
+
+        let Loaded::Ready(again, warning) = Config::open(dir, &volatile_vault) else {
+            panic!("設定を読み込めない");
+        };
+
+        assert_eq!(warning, None);
+        assert_eq!(again.secret, None);
+        assert_eq!(again.relay_key, "");
+        assert_eq!(again.settings, saved.settings, "端末 ID も変わらない");
+        assert_eq!(again.ui, saved.ui);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 履歴を記録する設定でも秘密を保存しない間はエンジンに記録させない() {
+        let cases: [(&str, &Opener, bool); 2] = [
+            ("保存しない", &volatile_vault, false),
+            ("保存できる", &test_vault, true),
+        ];
+        for (case, opener, want) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let mut c = ready(Config::open(d.path().to_path_buf(), opener));
+            c.settings.history_persist = true;
+
+            let got = c.engine_settings();
+
+            let want = Settings {
+                history_persist: want,
+                ..c.settings.clone()
+            };
+            assert_eq!(got, want, "{case}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 守るものがある設定だけが記録した守る手段を待つ() {
+        let lost: &Opener = &new_vault_only;
+        let kept: &Opener = &recorded_vault_only;
+        for (case, secret, relay_key, history_persist, opener, waits) in [
+            ("守るものが無い", "", "", false, lost, false),
+            (
+                "守るものが無く記録した鍵を得られる",
+                "",
+                "",
+                false,
+                kept,
+                false,
+            ),
+            ("ペアリングキーがある", "暗号文", "", false, lost, true),
+            ("中継のキーがある", "", "暗号文", false, lost, true),
+            ("履歴を記録する", "", "", true, lost, true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let file = File {
+                settings: Settings {
+                    history_persist,
+                    ..Settings::default()
+                },
+                secret: secret.into(),
+                relay_key: relay_key.into(),
+                history_key: "暗号文".into(),
+                protection: Some(test_record()),
+                ..File::default()
+            };
+            put(
+                d.path().join("clipferry.json"),
+                &serde_json::to_string(&file).unwrap(),
+            );
+
+            let loaded = Config::open(d.path().to_path_buf(), opener);
+
+            assert_eq!(matches!(loaded, Loaded::Blocked(_)), waits, "{case}");
+        }
     }
 
     // Windows の DPAPI は常に使えるので、守る手段を得られない状態が無い
@@ -645,7 +876,7 @@ mod tests {
 
         assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");
 
-        let again = ready(waiting.retry(&platform::open_vault));
+        let again = ready(waiting.retry(&test_vault));
 
         assert_eq!(again.settings.device_id, saved.settings.device_id);
         assert_eq!(again.secret, Some([1; 32]));
@@ -669,7 +900,7 @@ mod tests {
         old.save().unwrap();
         let waiting = blocked(Config::open(dir.clone(), &no_vault));
 
-        let Loaded::Ready(new, warning) = waiting.reset(&platform::open_vault) else {
+        let Loaded::Ready(new, warning) = waiting.reset(&new_vault_only) else {
             panic!("設定を読み込めない");
         };
 
@@ -698,7 +929,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let reason = std::fs::read(&path).unwrap_err().to_string();
 
-        let waiting = blocked(Config::open(d.path().to_path_buf(), &platform::open_vault));
+        let waiting = blocked(Config::open(d.path().to_path_buf(), &test_vault));
 
         assert_eq!(
             waiting.message(),
@@ -752,7 +983,7 @@ mod tests {
         put(dir.join("clipferry.json/中のファイル"), "");
         let before = snapshot(&dir);
 
-        let still = blocked(waiting.reset(&platform::open_vault));
+        let still = blocked(waiting.reset(&test_vault));
 
         assert!(!still.can_reset());
         assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");

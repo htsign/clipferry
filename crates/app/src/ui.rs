@@ -91,20 +91,26 @@ impl Draft {
     }
 
     /// 確認が要る変化の一覧が `confirmed` と違えば、何も変えずにその一覧を返す
-    /// `history_len` は今の履歴の件数
+    /// `history_len` は今の履歴の件数、`persisted` は履歴をディスクに記録しているか
     fn import(
         &mut self,
         text: &str,
         confirmed: &[String],
         history_len: usize,
+        persisted: bool,
     ) -> Result<Option<Vec<String>>, String> {
         let mut next = self.clone();
         settings_file::import(text, &mut next.settings, &mut next.ui)?;
         // normalize は peers から lan_peers を作り直す
         next.peers = next.settings.lan_peers.join("\n");
         let mut changes = settings_file::relay_change(&self.settings, &next.settings);
+        // 履歴を記録する設定でも実際には記録していないことがあり、そのときはディスクから消える履歴が無い
+        let current = Settings {
+            history_persist: persisted,
+            ..self.settings.clone()
+        };
         changes.extend(settings_file::lost_history(
-            &self.settings,
+            &current,
             &next.settings,
             history_len,
         ));
@@ -434,7 +440,8 @@ impl Window {
         // 開いている間の変更（トレイの一時停止など）を、古い値で上書きしないようにする
         self.sync(ctx, true);
         let history_len = self.app.engine().snapshot().entries.len();
-        match self.draft.import(&text, confirmed, history_len) {
+        let persisted = lock(&self.app.config).engine_settings().history_persist;
+        match self.draft.import(&text, confirmed, history_len, persisted) {
             Err(e) => Some(Err(e)),
             Ok(Some(changes)) => {
                 self.pending_import = Some((text, changes));
@@ -1032,7 +1039,11 @@ impl Window {
 
     fn settings(&mut self, ui: &mut egui::Ui, snap: &Snapshot, p: &Palette) {
         let hotkey_error = lock(&self.app.hotkey_error).clone();
+        let unsaved = lock(&self.app.config).unsaved_notice();
         let d = &mut self.draft;
+        if let Some(text) = &unsaved {
+            section(ui, "キーの保管", p, |ui| note(ui, text, p.bad));
+        }
         section(ui, "履歴", p, |ui| {
             ui.horizontal(|ui| {
                 ui.label("保持する件数");
@@ -1041,20 +1052,29 @@ impl Window {
                     1..=HISTORY_MAX,
                 ));
             });
-            ui.radio_value(
-                &mut d.settings.history_persist,
-                false,
-                "メモリにだけ保持する",
-            );
+            // 片方だけを無効にすると、もう片方を押した後に元の選択へ戻せない
+            ui.add_enabled_ui(unsaved.is_none(), |ui| {
+                ui.radio_value(
+                    &mut d.settings.history_persist,
+                    false,
+                    "メモリにだけ保持する",
+                );
+            });
             weak(ui, "終了すると消えます。受信したファイルも消します");
-            ui.radio_value(
-                &mut d.settings.history_persist,
-                true,
-                "ディスクにも記録し、再起動後に復元する",
-            );
+            ui.add_enabled_ui(unsaved.is_none(), |ui| {
+                ui.radio_value(
+                    &mut d.settings.history_persist,
+                    true,
+                    "ディスクにも記録し、再起動後に復元する",
+                );
+            });
             weak(
                 ui,
-                "履歴は暗号化し、この PC のこのユーザーだけが読めるようにします。受信したファイルは、そのままの形で保存します",
+                if unsaved.is_none() {
+                    "履歴は暗号化し、この PC のこのユーザーだけが読めるようにします。受信したファイルは、そのままの形で保存します"
+                } else {
+                    "キーを保管できないため選べません。今は履歴をメモリにだけ保持します"
+                },
             );
             ui.checkbox(&mut d.ui.close_on_pick, "項目を選んだらウィンドウを閉じる");
         });
@@ -1375,6 +1395,7 @@ mod tests {
             r#"{"lan_peers": ["192.0.2.1:50001", "pc-b.example.com"]}"#,
             &[],
             0,
+            false,
         );
         draft.normalize();
 
@@ -1386,12 +1407,50 @@ mod tests {
     }
 
     #[test]
+    fn 履歴を消す確認はディスクに記録しているときだけ求める() {
+        for (case, persisted, want) in [
+            (
+                "記録している",
+                true,
+                Some(vec!["ディスクに記録した履歴を消します".to_owned()]),
+            ),
+            ("保存できず記録していない", false, None),
+        ] {
+            let mut draft = draft("");
+            draft.settings.history_persist = true;
+
+            let result = draft.import(r#"{"history_persist": false}"#, &[], 1, persisted);
+
+            assert_eq!(result, Ok(want), "{case}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 秘密を保存しない間のインポートは履歴を消す確認を求めない() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::config::tests::open_volatile(d.path());
+        config.settings.history_persist = true;
+        config.settings.lan_enabled = false;
+        let (app, _ui_rx) = App::start(config, None).unwrap();
+        let content = clipferry_core::clip::Content::Text("履歴".into());
+        assert!(app.engine().local_copy(content).unwrap());
+        let ctx = egui::Context::default();
+        let mut window = Window::new(app, &ctx, None);
+
+        let result = window.import(&ctx, r#"{"history_persist": false}"#.into(), &[]);
+
+        assert_eq!(window.pending_import, None);
+        assert_eq!(result, Some(Ok("インポートしました")));
+    }
+
+    #[test]
     fn 確認した変化と同じなら取り込む() {
         let text = r#"{"relay_url": "https://other.example.net"}"#;
         let mut draft = draft("https://relay.example.com");
-        let confirmed = draft.import(text, &[], 0).unwrap().unwrap();
+        let confirmed = draft.import(text, &[], 0, false).unwrap().unwrap();
 
-        let result = draft.import(text, &confirmed, 0);
+        let result = draft.import(text, &confirmed, 0, false);
 
         assert_eq!(result, Ok(None));
         assert_eq!(draft.settings.relay_url, "https://other.example.net");
@@ -1403,11 +1462,11 @@ mod tests {
             "lan_peers": ["192.0.2.1:50001"], "history_limit": 10}"#;
         let mut draft = draft("https://relay.example.com");
         draft.settings.history_limit = 30;
-        let confirmed = draft.import(text, &[], 11).unwrap().unwrap();
+        let confirmed = draft.import(text, &[], 11, false).unwrap().unwrap();
         draft.settings.relay_url = "https://changed.example.org".into();
         let before = draft.clone();
 
-        let result = draft.import(text, &confirmed, 11);
+        let result = draft.import(text, &confirmed, 11, false);
 
         assert_eq!(
             result,

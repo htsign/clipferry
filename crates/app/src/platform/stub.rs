@@ -3,29 +3,6 @@ use crate::app::App;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub struct Vault;
-impl Vault {
-    pub fn seal(&self, _field: &str, plain: &[u8]) -> std::io::Result<Vec<u8>> {
-        Ok(plain.to_vec())
-    }
-    pub fn open(&self, _field: &str, sealed: &[u8]) -> Option<Vec<u8>> {
-        Some(sealed.to_vec())
-    }
-}
-/// 守る手段を得られない理由
-pub enum Unavailable {
-    NoProvider(String),
-}
-impl Unavailable {
-    pub fn message(&self) -> &'static str {
-        match self {
-            Self::NoProvider(_) => "キーの保管先に繋がりません",
-        }
-    }
-}
-pub fn open_vault() -> Result<Vault, Unavailable> {
-    Ok(Vault)
-}
 pub fn notify(_title: &str, _text: &str) {}
 pub fn set_tooltip(_peers: usize) {}
 pub fn set_clipboard(_c: SetClip) {}
