@@ -27,6 +27,12 @@ pub fn unlocking_opener() -> impl Fn(Option<&Value>) -> Result<Vault, Unavailabl
     move |protection| vault::resolve_unlocking(protection, &store)
 }
 
+/// 設定ファイルの記録 `record` が指す、保管先の鍵の削除を試みる。失敗は知らせない
+/// 保管先の応答を 5 秒まで待つ
+pub fn forget(record: &Value) {
+    vault::forget(record, &secret_service());
+}
+
 fn secret_service() -> SecretService {
     SecretService::new(Duration::from_secs(5))
 }

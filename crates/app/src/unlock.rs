@@ -138,7 +138,7 @@ impl Load {
         match self {
             Self::Quiet => |b| b.retry(&platform::opener()),
             Self::Unlock => |b| b.retry(&platform::unlocking_opener()),
-            Self::Reset => |b| b.reset(&platform::opener()),
+            Self::Reset => |b| b.reset(&platform::opener(), &platform::forget),
         }
     }
 }

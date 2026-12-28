@@ -189,23 +189,28 @@ impl Blocked {
     }
 
     /// 秘密と端末固有の値を捨てて作り直す。他の設定は残す
-    pub fn reset(self, opener: &Opener) -> Loaded {
-        Config::read(self.dir, opener, Origin::Reset)
+    /// 作り直した設定を保存できたら、元の守り方の記録を `forget` に渡す
+    pub fn reset(self, opener: &Opener, forget: &Forget) -> Loaded {
+        Config::read(self.dir, opener, Origin::Reset(forget))
     }
 }
 
 /// 設定の秘密を守る手段を得る関数
 type Opener = dyn Fn(Option<&serde_json::Value>) -> Result<platform::Vault, platform::Unavailable>;
 
+/// 使わなくなった守り方の記録を受け取り、それが指す鍵の削除を試みる関数
+type Forget = dyn Fn(&serde_json::Value);
+
 /// 設定を読み込むきっかけ
-#[derive(Clone, Copy, PartialEq)]
-enum Origin {
+#[derive(Clone, Copy)]
+enum Origin<'a> {
     /// 起動
     Start,
     /// 待つ状態からの再試行
     Retry,
     /// 秘密と端末固有の値を捨てる作り直し
-    Reset,
+    /// 作り直した設定を保存できたら、中の関数に元の守り方の記録を渡す
+    Reset(&'a Forget),
 }
 
 impl Config {
@@ -241,13 +246,13 @@ impl Config {
     }
 
     fn read(dir: PathBuf, opener: &Opener, origin: Origin) -> Loaded {
-        let reset = origin == Origin::Reset;
+        let reset = matches!(origin, Origin::Reset(_));
         let path = settings_path(&dir);
         let mut warn = None;
         let mut file = match std::fs::read(&path) {
             Ok(b) => match serde_json::from_slice(&b) {
                 Ok(file) => file,
-                Err(e) if origin == Origin::Retry => {
+                Err(e) if matches!(origin, Origin::Retry) => {
                     return Loaded::Blocked(Blocked {
                         dir,
                         why: Why::File(e.into()),
@@ -263,7 +268,9 @@ impl Config {
                     File::default()
                 }
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && origin != Origin::Retry => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound && !matches!(origin, Origin::Retry) =>
+            {
                 File::default()
             }
             Err(e) => {
@@ -346,6 +353,12 @@ impl Config {
         }
         if let Err(e) = c.save() {
             warn.get_or_insert(format!("設定を保存できません: {e}"));
+        } else if let Origin::Reset(forget) = origin
+            && let Some(record) = &file.protection
+        {
+            // 保存できなければ元の設定ファイルが残り、次の起動でその鍵が要る
+            // そのため、保存できた後にだけ鍵を消す
+            forget(record);
         }
         Loaded::Ready(Box::new(c), warn)
     }
@@ -465,7 +478,7 @@ pub(crate) mod tests {
     use super::*;
     use clipferry_core::history::History;
     #[cfg(not(windows))]
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     #[cfg(not(windows))]
     use std::rc::Rc;
@@ -821,6 +834,12 @@ pub(crate) mod tests {
         Ok(platform::Vault::Volatile(platform::NoStore::NoProvider))
     }
 
+    /// 元の鍵を消してはならない場面で使う
+    #[cfg(not(windows))]
+    fn keep_key(_: &serde_json::Value) {
+        panic!("元の鍵を消そうとしている");
+    }
+
     /// 秘密を保存しない状態で `dir` の設定を開く
     #[cfg(not(windows))]
     pub(crate) fn open_volatile(dir: &Path) -> Config {
@@ -1086,11 +1105,59 @@ pub(crate) mod tests {
         old.save().unwrap();
         let waiting = blocked(Config::open(dir.clone(), &no_vault));
 
-        ready(waiting.reset(&volatile_vault));
+        ready(waiting.reset(&volatile_vault, &|_| {}));
 
         let json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("clipferry.json")).unwrap()).unwrap();
         assert_eq!(json.get("protection"), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 作り直した設定を保存できたときだけ元の鍵を消す() {
+        // 元の記録と新しい記録を取り違えたら失敗するように、ID を `test_vault` の記録とは別の値にする
+        let recorded = serde_json::json!({
+            "kind": "secret-service", "v": 1, "id": "ffeeddccbbaa99887766554433221100",
+        });
+        let cases: [(&str, &Opener, bool, &[serde_json::Value]); 3] = [
+            (
+                "新しい鍵を置けた",
+                &test_vault,
+                true,
+                std::slice::from_ref(&recorded),
+            ),
+            (
+                "新しい鍵を置けず秘密を保存しない",
+                &volatile_vault,
+                true,
+                std::slice::from_ref(&recorded),
+            ),
+            ("新しい設定を保存できない", &test_vault, false, &[]),
+        ];
+        for (case, opener, can_save, want) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("clipferry.json");
+            let file = File {
+                secret: "暗号文".into(),
+                protection: Some(recorded.clone()),
+                ..File::default()
+            };
+            put(path.clone(), &serde_json::to_string(&file).unwrap());
+            if !can_save {
+                // 書きかけのファイルのパスにフォルダーを置くと、root で動かしても保存だけが失敗する
+                std::fs::create_dir(path.with_extension("tmp")).unwrap();
+            }
+            let before = std::fs::read(&path).unwrap();
+            let waiting = blocked(Config::open(d.path().to_path_buf(), &no_vault));
+            let forgotten = Rc::new(RefCell::new(Vec::new()));
+            let log = forgotten.clone();
+
+            ready(waiting.reset(opener, &move |record| log.borrow_mut().push(record.clone())));
+
+            let saved = std::fs::read(&path).unwrap() != before;
+            assert_eq!(saved, can_save, "{case}: 設定ファイルが変わるか");
+            assert_eq!(*forgotten.borrow(), want, "{case}: 鍵を消す記録");
+        }
     }
 
     // Windows の DPAPI は常に使えるので、守る手段を得られない状態が無い
@@ -1136,7 +1203,7 @@ pub(crate) mod tests {
         old.save().unwrap();
         let waiting = blocked(Config::open(dir.clone(), &no_vault));
 
-        let Loaded::Ready(new, warning) = waiting.reset(&new_vault_only) else {
+        let Loaded::Ready(new, warning) = waiting.reset(&new_vault_only, &|_| {}) else {
             panic!("設定を読み込めない");
         };
 
@@ -1200,7 +1267,7 @@ pub(crate) mod tests {
         let before = snapshot(&dir);
         let waiting = blocked(Config::open(dir.clone(), &no_vault));
 
-        let still = blocked(waiting.reset(&no_vault));
+        let still = blocked(waiting.reset(&no_vault, &keep_key));
 
         assert!(still.can_reset());
         assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");
@@ -1219,7 +1286,7 @@ pub(crate) mod tests {
         put(dir.join("clipferry.json/中のファイル"), "");
         let before = snapshot(&dir);
 
-        let still = blocked(waiting.reset(&test_vault));
+        let still = blocked(waiting.reset(&test_vault, &keep_key));
 
         assert!(!still.can_reset());
         assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");

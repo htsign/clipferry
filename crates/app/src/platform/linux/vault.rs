@@ -222,6 +222,14 @@ fn create(store: &dyn MasterStore) -> Vault {
     Vault::Volatile(why)
 }
 
+/// 設定ファイルの記録 `record` が指す項目の削除を試みる
+/// 保管先の項目を指す記録でなければ何もしない
+pub(super) fn forget(record: &Value, store: &dyn MasterStore) {
+    if let Ok(Protection::SecretService { v: 1, id }) = Protection::deserialize(record) {
+        store.delete(&id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +546,45 @@ mod tests {
                 want_asked,
                 "{case}: 解除を求めた項目"
             );
+        }
+    }
+
+    #[test]
+    fn 記録が保管先の項目を指すときだけその項目を消す() {
+        const OTHER_ID: &str = "ffeeddccbbaa99887766554433221100";
+        for (case, record, want) in [
+            (
+                "保管先の項目を指す記録",
+                json!({"kind": "secret-service", "v": 1, "id": ID}),
+                &[OTHER_ID][..],
+            ),
+            (
+                "パスフレーズの記録",
+                json!({"kind": "passphrase", "v": 1}),
+                &[ID, OTHER_ID][..],
+            ),
+            (
+                "知らない種類の記録",
+                json!({"kind": "tpm", "v": 1, "id": ID}),
+                &[ID, OTHER_ID][..],
+            ),
+            (
+                "知らない版の記録",
+                json!({"kind": "secret-service", "v": 2, "id": ID}),
+                &[ID, OTHER_ID][..],
+            ),
+        ] {
+            let items = [ID, OTHER_ID].map(|id| (id.to_owned(), KEY));
+            let store = FakeStore::Usable(RefCell::new(HashMap::from(items)));
+
+            forget(&record, &store);
+
+            let FakeStore::Usable(items) = store else {
+                unreachable!();
+            };
+            let mut left: Vec<_> = items.into_inner().into_keys().collect();
+            left.sort();
+            assert_eq!(left, want, "{case}: 残る項目");
         }
     }
 

@@ -152,6 +152,9 @@ pub fn unlocking_opener() -> impl Fn(Option<&serde_json::Value>) -> Result<Vault
     opener()
 }
 
+/// DPAPI には削除する鍵が無いので、何もしない
+pub fn forget(_record: &serde_json::Value) {}
+
 fn dpapi(b: &[u8], seal: bool) -> io::Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: b.len() as u32,
