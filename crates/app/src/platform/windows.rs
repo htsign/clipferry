@@ -87,12 +87,26 @@ fn post(msg: u32) {
 
 // ---- 暗号化保存 ---------------------------------------------------------
 
-pub fn protect(b: &[u8]) -> io::Result<Vec<u8>> {
-    dpapi(b, true)
+/// 設定の秘密を守る手段。DPAPI は鍵を持たずに使える
+pub struct Vault;
+
+impl Vault {
+    /// 値を暗号化する。DPAPI では項目名 `field` を使わない
+    pub fn seal(&self, _field: &str, plain: &[u8]) -> io::Result<Vec<u8>> {
+        dpapi(plain, true)
+    }
+
+    /// 値を復号する。復号できなければ None。DPAPI では項目名 `field` を使わない
+    pub fn open(&self, _field: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+        dpapi(sealed, false).ok()
+    }
 }
 
-pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> {
-    dpapi(b, false).ok()
+/// 守る手段を得られない理由
+pub enum Unavailable {}
+
+pub fn open_vault() -> Result<Vault, Unavailable> {
+    Ok(Vault)
 }
 
 fn dpapi(b: &[u8], seal: bool) -> io::Result<Vec<u8>> {

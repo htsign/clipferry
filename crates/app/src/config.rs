@@ -110,11 +110,20 @@ pub struct Config {
     pub relay_key: String,
     pub history_key: [u8; 32],
     dir: PathBuf,
+    vault: platform::Vault,
 }
 
-impl Config {
+/// 設定の読み込みの結果
+pub enum Loaded {
     /// 読み込めなかった項目があれば、2 つ目に理由が入る
-    pub fn load() -> (Self, Option<String>) {
+    Ready(Box<Config>, Option<String>),
+}
+
+/// 設定の秘密を守る手段を得る関数
+type Opener = dyn Fn() -> Result<platform::Vault, platform::Unavailable>;
+
+impl Config {
+    pub fn load() -> Loaded {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf));
@@ -125,22 +134,22 @@ impl Config {
             std::env::var_os("APPDATA"),
         );
         match location {
-            Location::Direct(dir) => Self::open(dir),
+            Location::Direct(dir) => Self::open(dir, &platform::open_vault),
             Location::PerDevice(bases) => {
                 let device = device_folder(&platform::computer_name(), &platform::user_name());
-                Self::load_from(&bases, &device)
+                Self::load_from(&bases, &device, &platform::open_vault)
             }
         }
     }
 
     /// `bases` のうち書き込める最初の候補の `data/<device>` から読み込む
     /// どれにも書き込めなければ最後の候補を使う。`bases` は空でないこと
-    fn load_from(bases: &[PathBuf], device: &str) -> (Self, Option<String>) {
-        Self::open(choose_dir(bases, device))
+    fn load_from(bases: &[PathBuf], device: &str, opener: &Opener) -> Loaded {
+        Self::open(choose_dir(bases, device), opener)
     }
 
     /// `dir` の直下から読み込む
-    fn open(dir: PathBuf) -> (Self, Option<String>) {
+    fn open(dir: PathBuf, opener: &Opener) -> Loaded {
         let path = dir.join("clipferry.json");
         let mut warn = None;
         let file = match std::fs::read(&path) {
@@ -155,28 +164,25 @@ impl Config {
             }),
             Err(_) => File::default(),
         };
-        let open = |s: &str| {
-            (!s.is_empty()).then(|| {
-                STANDARD
-                    .decode(s)
-                    .ok()
-                    .and_then(|b| platform::unprotect(&b))
-            })
+        let Ok(vault) = opener();
+        let open = |field: &str, s: &str| {
+            (!s.is_empty()).then(|| STANDARD.decode(s).ok().and_then(|b| vault.open(field, &b)))
         };
-        let secret = open(&file.secret);
+        let secret = open("secret", &file.secret);
         let mut c = Self {
             secret: secret.clone().flatten().and_then(|b| b.try_into().ok()),
-            relay_key: open(&file.relay_key)
+            relay_key: open("relay_key", &file.relay_key)
                 .flatten()
                 .and_then(|b| String::from_utf8(b).ok())
                 .unwrap_or_default(),
-            history_key: open(&file.history_key)
+            history_key: open("history_key", &file.history_key)
                 .flatten()
                 .and_then(|b| b.try_into().ok())
                 .unwrap_or_else(random),
             settings: file.settings,
             ui: file.ui,
             dir,
+            vault,
         };
         if secret.is_some() && c.secret.is_none() {
             // マシン名とユーザー名が同じ別の PC や、再インストールした PC が開いた場合。同じ端末 ID が 2 台になるのも防ぐ
@@ -195,7 +201,7 @@ impl Config {
         if let Err(e) = c.save() {
             warn.get_or_insert(format!("設定を保存できません: {e}"));
         }
-        (c, warn)
+        Loaded::Ready(Box::new(c), warn)
     }
 
     /// 設定・履歴・受信ファイルを置くフォルダー
@@ -204,22 +210,23 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let seal =
-            |b: &[u8]| -> std::io::Result<String> { Ok(STANDARD.encode(platform::protect(b)?)) };
+        let seal = |field: &str, b: &[u8]| -> std::io::Result<String> {
+            Ok(STANDARD.encode(self.vault.seal(field, b)?))
+        };
         let f = File {
             settings: self.settings.clone(),
             ui: self.ui.clone(),
             secret: self
                 .secret
-                .map(|s| seal(&s))
+                .map(|s| seal("secret", &s))
                 .transpose()?
                 .unwrap_or_default(),
             relay_key: if self.relay_key.is_empty() {
                 String::new()
             } else {
-                seal(self.relay_key.as_bytes())?
+                seal("relay_key", self.relay_key.as_bytes())?
             },
-            history_key: seal(&self.history_key)?,
+            history_key: seal("history_key", &self.history_key)?,
         };
         clipferry_core::history::write_atomic(
             &self.dir.join("clipferry.json"),
@@ -296,6 +303,19 @@ mod tests {
     fn put(path: PathBuf, body: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, body).unwrap();
+    }
+
+    fn ready(loaded: Loaded) -> Config {
+        let Loaded::Ready(config, _) = loaded;
+        *config
+    }
+
+    fn load_from(bases: &[PathBuf], device: &str) -> Config {
+        ready(Config::load_from(bases, device, &platform::open_vault))
+    }
+
+    fn open(dir: PathBuf) -> Config {
+        ready(Config::open(dir, &platform::open_vault))
     }
 
     /// `base` の下の全ファイル（相対パス → 中身）
@@ -381,7 +401,7 @@ mod tests {
         put_data(&other_device);
         let before = snapshot(base);
 
-        let (b, _) = Config::load_from(&bases, "PC-B-taro");
+        let b = load_from(&bases, "PC-B-taro");
         b.save().unwrap();
         for key in [Some(&b.history_key), None] {
             History::open(&b.data_dir(), 5, key).close();
@@ -405,14 +425,14 @@ mod tests {
             &serde_json::to_string(&old).unwrap(),
         );
 
-        let (mut a, _) = Config::load_from(&bases, "PC-A-taro");
+        let mut a = load_from(&bases, "PC-A-taro");
         a.secret = Some([1; 32]);
         a.save().unwrap();
-        let (mut b, _) = Config::load_from(&bases, "PC-B-taro");
+        let mut b = load_from(&bases, "PC-B-taro");
         let b_first_secret = b.secret;
         b.secret = Some([2; 32]);
         b.save().unwrap();
-        let (again, _) = Config::load_from(&bases, "PC-A-taro");
+        let again = load_from(&bases, "PC-A-taro");
 
         assert_ne!(
             a.settings.device_id, old.settings.device_id,
@@ -432,7 +452,7 @@ mod tests {
         put(blocked.join("data"), "");
         let next = d.path().join("次の候補");
 
-        let (c, _) = Config::load_from(&[blocked, next.clone()], "PC-A-taro");
+        let c = load_from(&[blocked, next.clone()], "PC-A-taro");
         c.save().expect("次の候補に保存できる");
 
         let dir = next.join("data/PC-A-taro");
@@ -445,10 +465,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("clipferry");
 
-        let (mut c, _) = Config::open(dir.clone());
+        let mut c = open(dir.clone());
         c.secret = Some([1; 32]);
         c.save().unwrap();
-        let (again, _) = Config::open(dir.clone());
+        let again = open(dir.clone());
 
         let names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()

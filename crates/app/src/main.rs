@@ -19,10 +19,10 @@ fn main() {
         return;
     }
     let hidden = std::env::args().any(|a| a == "--hidden");
-    let (config, warning) = config::Config::load();
+    let config::Loaded::Ready(config, warning) = config::Config::load();
     // 初めて使うときと、知らせることがあるときは、自動起動でもウィンドウを出す
     let show = !hidden || config.secret.is_none() || warning.is_some();
-    let (app, rx) = match App::start(config, warning) {
+    let (app, rx) = match App::start(*config, warning) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("起動できません: {e}");

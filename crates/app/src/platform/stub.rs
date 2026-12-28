@@ -3,11 +3,18 @@ use crate::app::App;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub fn protect(b: &[u8]) -> std::io::Result<Vec<u8>> {
-    Ok(b.to_vec())
+pub struct Vault;
+impl Vault {
+    pub fn seal(&self, _field: &str, plain: &[u8]) -> std::io::Result<Vec<u8>> {
+        Ok(plain.to_vec())
+    }
+    pub fn open(&self, _field: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+        Some(sealed.to_vec())
+    }
 }
-pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> {
-    Some(b.to_vec())
+pub enum Unavailable {}
+pub fn open_vault() -> Result<Vault, Unavailable> {
+    Ok(Vault)
 }
 pub fn notify(_title: &str, _text: &str) {}
 pub fn set_tooltip(_peers: usize) {}
