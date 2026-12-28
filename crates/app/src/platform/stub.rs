@@ -12,7 +12,17 @@ impl Vault {
         Some(sealed.to_vec())
     }
 }
-pub enum Unavailable {}
+/// 守る手段を得られない理由
+pub enum Unavailable {
+    NoProvider(String),
+}
+impl Unavailable {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::NoProvider(_) => "キーの保管先に繋がりません",
+        }
+    }
+}
 pub fn open_vault() -> Result<Vault, Unavailable> {
     Ok(Vault)
 }

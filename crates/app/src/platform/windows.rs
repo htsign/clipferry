@@ -102,8 +102,14 @@ impl Vault {
     }
 }
 
-/// 守る手段を得られない理由
+/// 守る手段を得られない理由。DPAPI は常に使えるので、値が無い
 pub enum Unavailable {}
+
+impl Unavailable {
+    pub fn message(&self) -> &'static str {
+        match *self {}
+    }
+}
 
 pub fn open_vault() -> Result<Vault, Unavailable> {
     Ok(Vault)

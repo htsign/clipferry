@@ -22,13 +22,28 @@ use std::sync::{Arc, OnceLock};
 const ICON: &[u8] = include_bytes!("../../../assets/icon-256.png");
 const THUMB: u32 = 240;
 
-pub fn run(app: &Arc<App>) -> eframe::Result {
+/// どのウィンドウにも共通する、題名とアイコン
+pub(crate) fn viewport() -> egui::ViewportBuilder {
     let icon = eframe::icon_data::from_png_bytes(ICON).expect("同梱のアイコン");
+    egui::ViewportBuilder::default()
+        .with_title("clipferry")
+        .with_app_id("clipferry")
+        .with_icon(icon)
+}
+
+/// 作ったばかりのウィンドウにアイコンを付けて前面に出し、ハンドルを返す。Windows 以外では None
+pub(crate) fn adopt_window(cc: &eframe::CreationContext) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) else {
+        return None;
+    };
+    platform::adopt_window(h.hwnd.get());
+    Some(h.hwnd.get())
+}
+
+pub fn run(app: &Arc<App>) -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("clipferry")
-            .with_app_id("clipferry")
-            .with_icon(icon)
+        viewport: viewport()
             .with_inner_size([440.0, 620.0])
             .with_min_inner_size([360.0, 420.0]),
         centered: true,
@@ -39,12 +54,7 @@ pub fn run(app: &Arc<App>) -> eframe::Result {
         "clipferry",
         options,
         Box::new(move |cc| {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let mut hwnd = None;
-            if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
-                platform::adopt_window(h.hwnd.get());
-                hwnd = Some(h.hwnd.get());
-            }
+            let hwnd = adopt_window(cc);
             Ok(Box::new(Window::new(app, &cc.egui_ctx, hwnd)))
         }),
     )
@@ -197,16 +207,16 @@ struct Window {
     thumb_rx: Receiver<Decoded>,
 }
 
-struct Palette {
-    accent: Color32,
-    on_accent: Color32,
+pub(crate) struct Palette {
+    pub(crate) accent: Color32,
+    pub(crate) on_accent: Color32,
     ok: Color32,
-    bad: Color32,
+    pub(crate) bad: Color32,
     row: Color32,
     row_on: Color32,
 }
 
-fn palette(ui: &egui::Ui) -> Palette {
+pub(crate) fn palette(ui: &egui::Ui) -> Palette {
     if ui.visuals().dark_mode {
         Palette {
             accent: Color32::from_rgb(0x4c, 0xc3, 0xb4),
@@ -242,7 +252,7 @@ fn font_data() -> [Option<&'static [u8]>; 2] {
     f.each_ref().map(|x| x.as_deref())
 }
 
-fn style(ctx: &egui::Context) {
+pub(crate) fn style(ctx: &egui::Context) {
     let [jp, emoji] = font_data();
     let mut f = egui::FontDefinitions::default();
     for (name, data) in [("jp", jp), ("emoji", emoji)] {
@@ -529,7 +539,7 @@ impl eframe::App for Window {
     }
 }
 
-fn scroll(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn scroll(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -539,7 +549,7 @@ fn scroll(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-fn note(ui: &mut egui::Ui, text: &str, color: Color32) {
+pub(crate) fn note(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.label(RichText::new(text).size(13.0).color(color));
 }
 
@@ -547,7 +557,7 @@ fn weak(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().weak());
 }
 
-fn section(ui: &mut egui::Ui, title: &str, p: &Palette, f: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn section(ui: &mut egui::Ui, title: &str, p: &Palette, f: impl FnOnce(&mut egui::Ui)) {
     ui.label(RichText::new(title).heading());
     egui::Frame::new()
         .fill(p.row)

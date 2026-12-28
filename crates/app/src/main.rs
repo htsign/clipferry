@@ -10,6 +10,7 @@ mod licenses;
 mod platform;
 mod settings_file;
 mod ui;
+mod unlock;
 
 use app::{App, UiCmd};
 use clipferry_core::engine::lock;
@@ -19,7 +20,14 @@ fn main() {
         return;
     }
     let hidden = std::env::args().any(|a| a == "--hidden");
-    let config::Loaded::Ready(config, warning) = config::Config::load();
+    let (config, warning) = match config::Config::load() {
+        config::Loaded::Ready(config, warning) => (config, warning),
+        // 読めるまで待つ。利用者が終了を選んだら、起動せずに終わる
+        config::Loaded::Blocked(blocked) => match unlock::wait(blocked) {
+            Some(x) => x,
+            None => return,
+        },
+    };
     // 初めて使うときと、知らせることがあるときは、自動起動でもウィンドウを出す
     let show = !hidden || config.secret.is_none() || warning.is_some();
     let (app, rx) = match App::start(*config, warning) {

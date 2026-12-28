@@ -117,6 +117,47 @@ pub struct Config {
 pub enum Loaded {
     /// 読み込めなかった項目があれば、2 つ目に理由が入る
     Ready(Box<Config>, Option<String>),
+    Blocked(Blocked),
+}
+
+/// 読めるまで何も書かずに待つ状態
+pub struct Blocked {
+    dir: PathBuf,
+    why: Why,
+}
+
+/// 設定を読めない理由
+enum Why {
+    File(std::io::Error),
+    Vault(platform::Unavailable),
+}
+
+impl Blocked {
+    /// 待っている理由を、画面に出す文にする
+    pub fn message(&self) -> String {
+        match &self.why {
+            Why::File(e) => format!(
+                "設定ファイルを読めません\n{e}\n{}",
+                settings_path(&self.dir).display()
+            ),
+            Why::Vault(u) => u.message().to_owned(),
+        }
+    }
+
+    /// `reset` で作り直せるか。設定ファイル自体を読めないときは false
+    pub fn can_reset(&self) -> bool {
+        matches!(self.why, Why::Vault(_))
+    }
+
+    /// ファイルの読み込みからやり直す
+    pub fn retry(self, opener: &Opener) -> Loaded {
+        Config::open(self.dir, opener)
+    }
+
+    /// 秘密と端末固有の値を捨てて作り直す。他の設定は残す
+    pub fn reset(self, opener: &Opener) -> Loaded {
+        Config::read(self.dir, opener, true)
+    }
 }
 
 /// 設定の秘密を守る手段を得る関数
@@ -150,9 +191,14 @@ impl Config {
 
     /// `dir` の直下から読み込む
     fn open(dir: PathBuf, opener: &Opener) -> Loaded {
-        let path = dir.join("clipferry.json");
+        Self::read(dir, opener, false)
+    }
+
+    /// `reset` が true なら、秘密と端末固有の値を捨てて作り直す
+    fn read(dir: PathBuf, opener: &Opener, reset: bool) -> Loaded {
+        let path = settings_path(&dir);
         let mut warn = None;
-        let file = match std::fs::read(&path) {
+        let mut file = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 let bak = path.with_extension("json.broken");
                 let _ = std::fs::rename(&path, &bak);
@@ -162,9 +208,28 @@ impl Config {
                 ));
                 File::default()
             }),
-            Err(_) => File::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => File::default(),
+            Err(e) => {
+                return Loaded::Blocked(Blocked {
+                    dir,
+                    why: Why::File(e),
+                });
+            }
         };
-        let Ok(vault) = opener();
+        let vault = match opener() {
+            Ok(v) => v,
+            Err(e) => {
+                return Loaded::Blocked(Blocked {
+                    dir,
+                    why: Why::Vault(e),
+                });
+            }
+        };
+        if reset {
+            file.secret.clear();
+            file.relay_key.clear();
+            file.history_key.clear();
+        }
         let open = |field: &str, s: &str| {
             (!s.is_empty()).then(|| STANDARD.decode(s).ok().and_then(|b| vault.open(field, &b)))
         };
@@ -184,11 +249,15 @@ impl Config {
             dir,
             vault,
         };
-        if secret.is_some() && c.secret.is_none() {
-            // マシン名とユーザー名が同じ別の PC や、再インストールした PC が開いた場合。同じ端末 ID が 2 台になるのも防ぐ
+        // マシン名とユーザー名が同じ別の PC や、再インストールした PC が開いた場合
+        let undecryptable = secret.is_some() && c.secret.is_none();
+        if reset || undecryptable {
+            // 同じ端末 ID が 2 台になるのを防ぐ
             c.settings.device_id = Id::random();
             c.settings.device_name = String::new();
             c.settings.relay_seq = -1;
+        }
+        if undecryptable {
             warn = Some("別の PC かユーザーで作られた設定のため、ペアリングキーを読めません。もう一度ペアリングしてください".into());
         }
         if c.settings.device_name.is_empty() {
@@ -229,10 +298,14 @@ impl Config {
             history_key: seal("history_key", &self.history_key)?,
         };
         clipferry_core::history::write_atomic(
-            &self.dir.join("clipferry.json"),
+            &settings_path(&self.dir),
             &serde_json::to_vec_pretty(&f)?,
         )
     }
+}
+
+fn settings_path(dir: &Path) -> PathBuf {
+    dir.join("clipferry.json")
 }
 
 /// 保存先の決め方
@@ -306,8 +379,17 @@ mod tests {
     }
 
     fn ready(loaded: Loaded) -> Config {
-        let Loaded::Ready(config, _) = loaded;
+        let Loaded::Ready(config, _) = loaded else {
+            panic!("設定を読み込めない");
+        };
         *config
+    }
+
+    fn blocked(loaded: Loaded) -> Blocked {
+        let Loaded::Blocked(blocked) = loaded else {
+            panic!("読めるまで待つ状態にならない");
+        };
+        blocked
     }
 
     fn load_from(bases: &[PathBuf], device: &str) -> Config {
@@ -477,5 +559,198 @@ mod tests {
         assert_eq!(names, ["clipferry.json"], "階層を作らない");
         assert_eq!(again.settings.device_id, c.settings.device_id);
         assert_eq!(again.secret, Some([1; 32]));
+    }
+
+    #[test]
+    fn 設定ファイルが在るのに読めなければ何も変えずに待ち読めれば元のまま読める() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut saved = open(dir.clone());
+        saved.secret = Some([1; 32]);
+        saved.save().unwrap();
+        let path = dir.join("clipferry.json");
+        let aside = dir.join("退避した設定");
+        std::fs::rename(&path, &aside).unwrap();
+        // フォルダーにすると、どの OS でも読み込みが NotFound 以外で失敗する
+        put(path.join("中のファイル"), "");
+        let before = snapshot(&dir);
+
+        let waiting = blocked(Config::open(dir.clone(), &platform::open_vault));
+
+        assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");
+
+        std::fs::remove_dir_all(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+        let again = ready(waiting.retry(&platform::open_vault));
+
+        assert_eq!(again.settings.device_id, saved.settings.device_id);
+        assert_eq!(again.secret, Some([1; 32]));
+        assert_eq!(again.history_key, saved.history_key);
+    }
+
+    #[test]
+    fn 秘密を復号できなければ端末_id_を作り直して知らせる() {
+        let d = tempfile::tempdir().unwrap();
+        let mut old = File {
+            secret: "Base64 でない値".into(),
+            ..File::default()
+        };
+        old.settings.relay_seq = 7;
+        put(
+            d.path().join("clipferry.json"),
+            &serde_json::to_string(&old).unwrap(),
+        );
+
+        let loaded = Config::open(d.path().to_path_buf(), &platform::open_vault);
+
+        let Loaded::Ready(new, warning) = loaded else {
+            panic!("設定を読み込めない");
+        };
+        assert_ne!(new.settings.device_id, old.settings.device_id);
+        assert_eq!(new.secret, None);
+        assert_eq!(new.settings.relay_seq, -1);
+        assert_eq!(
+            warning.as_deref(),
+            Some(
+                "別の PC かユーザーで作られた設定のため、ペアリングキーを読めません。もう一度ペアリングしてください"
+            )
+        );
+    }
+
+    #[cfg(not(windows))]
+    fn no_vault() -> Result<platform::Vault, platform::Unavailable> {
+        Err(platform::Unavailable::NoProvider(String::new()))
+    }
+
+    // Windows の DPAPI は常に使えるので、守る手段を得られない状態が無い
+    #[cfg(not(windows))]
+    #[test]
+    fn 守る手段を一時的に得られなければ何も変えずに待ち得られれば元のまま読める() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut saved = open(dir.clone());
+        saved.secret = Some([1; 32]);
+        saved.relay_key = "中継のキー".into();
+        saved.settings.relay_seq = 7;
+        saved.save().unwrap();
+        put(dir.join("history/index.bin"), "索引");
+        put(dir.join("received/a/a.txt"), "受信");
+        let before = snapshot(&dir);
+
+        let waiting = blocked(Config::open(dir.clone(), &no_vault));
+
+        assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");
+
+        let again = ready(waiting.retry(&platform::open_vault));
+
+        assert_eq!(again.settings.device_id, saved.settings.device_id);
+        assert_eq!(again.secret, Some([1; 32]));
+        assert_eq!(again.relay_key, "中継のキー");
+        assert_eq!(again.settings.relay_seq, 7);
+        assert_eq!(again.history_key, saved.history_key);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 守る手段を得られない設定を作り直すと秘密と端末固有の値だけが新しくなる() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut old = open(dir.clone());
+        old.secret = Some([1; 32]);
+        old.relay_key = "中継のキー".into();
+        old.settings.device_name = "前の端末名".into();
+        old.settings.relay_seq = 7;
+        old.settings.send = false;
+        old.ui.notify = true;
+        old.save().unwrap();
+        let waiting = blocked(Config::open(dir.clone(), &no_vault));
+
+        let Loaded::Ready(new, warning) = waiting.reset(&platform::open_vault) else {
+            panic!("設定を読み込めない");
+        };
+
+        assert_eq!(warning, None, "自分で選んだ作り直しは警告しない");
+        assert_eq!(new.secret, None);
+        assert_eq!(new.relay_key, "");
+        assert_ne!(new.history_key, old.history_key);
+        assert_ne!(new.settings.device_id, old.settings.device_id);
+        assert_eq!(new.settings.device_name, platform::computer_name());
+        assert_eq!(new.settings.relay_seq, -1);
+        assert!(!new.settings.send, "他の設定は残る");
+        assert!(new.ui.notify, "画面の設定も残る");
+
+        let again = open(dir);
+        assert_eq!(again.secret, None);
+        assert_eq!(again.relay_key, "");
+        assert_eq!(again.history_key, new.history_key);
+        assert_eq!(again.settings, new.settings);
+        assert_eq!(again.ui, new.ui);
+    }
+
+    #[test]
+    fn 設定ファイルを読めずに待つときは理由とパスを伝えて作り直させない() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("clipferry.json");
+        std::fs::create_dir(&path).unwrap();
+        let reason = std::fs::read(&path).unwrap_err().to_string();
+
+        let waiting = blocked(Config::open(d.path().to_path_buf(), &platform::open_vault));
+
+        assert_eq!(
+            waiting.message(),
+            format!("設定ファイルを読めません\n{reason}\n{}", path.display())
+        );
+        assert!(!waiting.can_reset());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 守る手段を得られずに待つときは理由を伝えて作り直せる() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut saved = open(dir.clone());
+        saved.secret = Some([1; 32]);
+        saved.save().unwrap();
+
+        let waiting = blocked(Config::open(dir, &no_vault));
+
+        assert_eq!(waiting.message(), "キーの保管先に繋がりません");
+        assert!(waiting.can_reset());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 守る手段をまた得られなければ作り直さずに待ち続ける() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut saved = open(dir.clone());
+        saved.secret = Some([1; 32]);
+        saved.save().unwrap();
+        let before = snapshot(&dir);
+        let waiting = blocked(Config::open(dir.clone(), &no_vault));
+
+        let still = blocked(waiting.reset(&no_vault));
+
+        assert!(still.can_reset());
+        assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn 作り直すときに設定ファイルを読めなければ何も変えずに待つ() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut saved = open(dir.clone());
+        saved.secret = Some([1; 32]);
+        saved.save().unwrap();
+        let waiting = blocked(Config::open(dir.clone(), &no_vault));
+        std::fs::remove_file(dir.join("clipferry.json")).unwrap();
+        put(dir.join("clipferry.json/中のファイル"), "");
+        let before = snapshot(&dir);
+
+        let still = blocked(waiting.reset(&platform::open_vault));
+
+        assert!(!still.can_reset());
+        assert_eq!(snapshot(&dir), before, "保存先のファイルを変えない");
     }
 }
