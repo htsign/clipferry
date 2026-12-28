@@ -1,5 +1,6 @@
 use crate::clip::{Clip, Header, Id, Kind, Payload, sanitize_path};
 use crate::engine::{Inner, Via};
+use crate::history::create_private_dir;
 use crate::proto::Message;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -40,7 +41,7 @@ struct FileSink {
 
 impl FileSink {
     fn new(dir: PathBuf, h: &Header) -> io::Result<Self> {
-        std::fs::create_dir_all(&dir)?;
+        create_private_dir(&dir)?;
         // 無害化の結果として同じ名前になったものは番号で区別する
         let mut used = HashSet::new();
         let mut paths = Vec::with_capacity(h.items.len());
@@ -76,6 +77,8 @@ impl FileSink {
     fn open(&mut self) -> io::Result<()> {
         let p = &self.paths[self.current];
         if let Some(d) = p.parent() {
+            // サブフォルダーの権限は貼り付け先に写るので、本人専用にしない
+            // 親の `received/<ID>` が本人専用なので守られる
             std::fs::create_dir_all(d)?;
         }
         self.file = Some(File::options().write(true).create_new(true).open(p)?);

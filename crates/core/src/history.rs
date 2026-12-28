@@ -1,7 +1,7 @@
 use crate::clip::{Clip, Header, Id, Payload};
 use crate::crypto::Sealer;
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -253,12 +253,48 @@ fn sealer(key: &[u8; 32]) -> Sealer {
     Sealer::new(key, *b"clipferry history")
 }
 
+/// `path` のフォルダーを、無い親も含めて作る
+/// Unix で新しく作る `path` は本人だけが読める
+/// 途中の親は既定の権限で作る
+/// 既にあるフォルダーの権限は変えない
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
+    // 空のパスはカレントフォルダーなので作らない
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    match b.create(path) {
+        Err(e) if !path.is_dir() => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// 一時ファイルに書いてから置き換える
+/// 残っている一時ファイルは消して作り直す
+/// Unix で保存したファイルは本人だけが読める
+/// 保存先フォルダーが無ければ作り、Unix では本人だけが読める
 pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+        create_private_dir(d)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data)?;
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp)?;
+    file.write_all(data)?;
+    drop(file);
     std::fs::rename(&tmp, path)
 }
 
@@ -356,5 +392,86 @@ mod tests {
         assert!(!db.exists() && dc.exists());
         h.close();
         assert!(!dc.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 書きかけの一時ファイルが緩い権限で残り先に開かれていても_新しい中身は本人だけが読める() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.bin");
+        let tmp = d.path().join("a.tmp");
+        std::fs::write(&tmp, "前回の書きかけ").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let opened = std::fs::File::open(&tmp).unwrap();
+
+        write_atomic(&path, b"new").unwrap();
+
+        assert_eq!(
+            io::read_to_string(opened).unwrap(),
+            "前回の書きかけ",
+            "先に開いたハンドルから読める中身"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new", "保存した中身");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(
+            format!("{:o}", mode & 0o777),
+            "600",
+            "保存したファイルの権限"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 一時ファイルの残骸がシンボリックリンクでも_リンク先を変えずに通常のファイルとして保存する() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.bin");
+        let target = d.path().join("target");
+        std::fs::write(&target, "リンク先の中身").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&target, d.path().join("a.tmp")).unwrap();
+
+        write_atomic(&path, b"new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "リンク先の中身");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(format!("{:o}", mode & 0o777), "644", "リンク先の権限");
+        assert!(
+            std::fs::symlink_metadata(&path).unwrap().is_file(),
+            "保存したファイルがリンクになっている"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 既にあるフォルダーに保存しても_フォルダーの権限は変わらない() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        write_atomic(&d.path().join("a.bin"), b"new").unwrap();
+
+        let mode = std::fs::metadata(d.path()).unwrap().permissions().mode();
+        assert_eq!(format!("{:o}", mode & 0o777), "755");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 新しく作るフォルダーは保存先だけを本人専用にし_途中の親は既定の権限にする() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let default = d.path().join("default");
+        std::fs::create_dir(&default).unwrap();
+        let mode = |path: &Path| {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            format!("{:o}", mode & 0o777)
+        };
+
+        write_atomic(&d.path().join("data/me/a.bin"), b"new").unwrap();
+
+        assert_eq!(mode(&d.path().join("data/me")), "700", "保存先");
+        assert_eq!(mode(&d.path().join("data")), mode(&default), "途中の親");
     }
 }

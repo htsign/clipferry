@@ -869,3 +869,92 @@ impl Engine {
                 .count()
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::clip::Item;
+    use crate::receive::Assembler;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    const CHILD: &str = "CLIPFERRY_TEST_UMASK_CHILD";
+
+    /// `test` という名前のテストを、権限を何も落とさない umask の別プロセスで動かし直し、その中で `body` を実行する
+    ///
+    /// umask はプロセス全体に効くので、並行して動く他のテストに影響しないように分ける
+    fn without_umask(test: &str, body: impl FnOnce()) {
+        if std::env::var_os(CHILD).is_some() {
+            return body();
+        }
+        let out = Command::new("sh")
+            .args(["-c", r#"umask 000 && exec "$0" "$@""#])
+            .arg(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && log.contains("1 passed"),
+            "{log}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn 保存した履歴と受信フォルダーは本人だけが読め_サブフォルダーは既定の権限になる() {
+        without_umask(
+            "engine::tests::保存した履歴と受信フォルダーは本人だけが読め_サブフォルダーは既定の権限になる",
+            || {
+                let data = tempfile::tempdir().unwrap();
+                let engine = Engine::start(
+                    Settings {
+                        history_persist: true,
+                        ..Settings::default()
+                    },
+                    None,
+                    String::new(),
+                    data.path().into(),
+                    [7; 32],
+                    |_| {},
+                )
+                .unwrap();
+                let id = Id::random();
+                let header = Header {
+                    id,
+                    origin: Id::random(),
+                    origin_name: "t".into(),
+                    ts: now_ms(),
+                    kind: Kind::Files,
+                    items: vec![Item {
+                        name: "sub/a.txt".into(),
+                        mime: String::new(),
+                        size: 1,
+                    }],
+                    size: 1,
+                    catchup: false,
+                };
+
+                Assembler::new(engine.inner.clone(), Via::Relay)
+                    .handle(Message::Clip(header, b"x".to_vec()), false);
+
+                let want = [
+                    ("history".to_owned(), "700"),
+                    (format!("history/{id}.bin"), "600"),
+                    ("history/index.bin".to_owned(), "600"),
+                    (format!("received/{id}"), "700"),
+                    (format!("received/{id}/sub"), "777"),
+                ];
+                let got = want.clone().map(|(path, _)| {
+                    let mode = std::fs::metadata(data.path().join(&path))
+                        .unwrap()
+                        .permissions()
+                        .mode();
+                    (path, format!("{:o}", mode & 0o777))
+                });
+                assert_eq!(got, want.map(|(path, mode)| (path, mode.to_owned())));
+            },
+        );
+    }
+}
