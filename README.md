@@ -118,6 +118,9 @@ cd relay && npm test
 cd android && gradlew :protocol:test   # Rust 版と繋ぐ分は CLIPFERRY_PEER があるときだけ動く
 ```
 
+Linux の Secret Service のテストのうち gnome-keyring を使うものは、環境変数 `CLIPFERRY_TEST_KEYRING` が無いと何も確かめずに成功する。
+動かすには `gnome-keyring`・`dbus-daemon`・`libglib2.0-bin` のパッケージも要る。
+
 ## ライセンス
 
 [MIT](LICENSE)

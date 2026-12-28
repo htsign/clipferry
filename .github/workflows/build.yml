@@ -1,5 +1,5 @@
-# Lint, test and build the Windows app, the Android app and the relay. Called by ci.yml and push.yml, and by backport.yml with "ref" to
-# build a commit other than the caller's.
+# Lint, test and build the Windows app, the Android app and the relay, and test the app on Linux. Called by ci.yml and push.yml, and by
+# backport.yml with "ref" to build a commit other than the caller's.
 name: Build
 
 on:
@@ -74,6 +74,28 @@ jobs:
           path: target/release/clipferry.exe
           if-no-files-found: error
           retention-days: 7
+
+  # The windows job runs only the Windows side of the cfg(windows) code, so the app's tests run here too.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The Secret Service tests start gnome-keyring on a bus of their own, and call it with gdbus.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gnome-keyring dbus-daemon libglib2.0-bin
+      - run: cargo test --locked --package clipferry
+        env:
+          # Without it, the tests that need gnome-keyring pass without doing anything.
+          CLIPFERRY_TEST_KEYRING: '1'
 
   # Connects the relay, the Rust implementation and the protocol part of the Android app to each other for real.
   interop:

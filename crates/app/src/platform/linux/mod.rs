@@ -1,36 +1,24 @@
 mod clipboard;
 mod dirs;
+mod secret_service;
 mod vault;
 
+use secret_service::SecretService;
 use serde_json::Value;
 use std::ffi::OsStr;
-use vault::{Create, Find, MasterStore};
+use std::time::Duration;
 
 pub use dirs::default_dir;
 #[cfg(test)]
 pub use vault::{NoStore, Protection};
 pub use vault::{Unavailable, Vault};
 
-/// 常に「無い」と答える保管先
-struct NoProvider;
-
-impl NoProvider {
-    const REASON: &str = "Secret Service に接続できません";
-}
-
-impl MasterStore for NoProvider {
-    fn find(&self, _id: &str) -> Find {
-        Find::NoProvider(Self::REASON.into())
-    }
-
-    fn create(&self, _id: &str, _key: &[u8; 32]) -> Create {
-        Create::NoProvider(Self::REASON.into())
-    }
-}
-
-/// 設定ファイルの記録 `protection` に合う守り方を得る
-pub fn open_vault(protection: Option<&Value>) -> Result<Vault, Unavailable> {
-    vault::resolve(protection, &NoProvider)
+/// 設定ファイルの記録 `protection` に合う守り方を得る関数を作る
+///
+/// 返す関数を通した保管先への問い合わせは、最初の問い合わせから 5 秒を過ぎると全て失敗する
+pub fn opener() -> impl Fn(Option<&Value>) -> Result<Vault, Unavailable> {
+    let store = SecretService::new(Duration::from_secs(5));
+    move |protection| vault::resolve(protection, &store)
 }
 
 pub fn computer_name() -> String {

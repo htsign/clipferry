@@ -6,6 +6,8 @@ use serde_json::Value;
 pub trait MasterStore {
     fn find(&self, id: &str) -> Find;
     fn create(&self, id: &str, key: &[u8; 32]) -> Create;
+    /// `id` の項目の削除を試みる。失敗は知らせない
+    fn delete(&self, id: &str);
 }
 
 pub enum Find {
@@ -119,6 +121,17 @@ impl Unavailable {
             Self::UnknownFormat => "新しい版で作られた設定のため読めません",
         }
     }
+
+    /// 記録した鍵を後で得られる見込みがあれば、秘密を保存しない `Vault` を返す
+    /// 見込みが無ければ None
+    pub fn unsaved_vault(&self) -> Option<Vault> {
+        let why = match self {
+            Self::NoProvider(_) => NoStore::NoProvider,
+            Self::Locked => NoStore::Locked,
+            Self::Missing | Self::NeedPassphrase | Self::UnknownFormat => return None,
+        };
+        Some(Vault::Volatile(why))
+    }
 }
 
 /// 設定ファイルに書く、秘密の守り方の記録
@@ -170,6 +183,7 @@ fn create(store: &dyn MasterStore) -> Vault {
                 Find::Missing => "作った鍵が保管先に見つかりません".to_owned(),
                 Find::NoProvider(reason) => reason,
             };
+            store.delete(&id);
             NoStore::Failed(failed)
         }
         Create::Locked => NoStore::Locked,
@@ -198,7 +212,7 @@ mod tests {
         NoCollection,
         Unwritable,
         /// 書けたと答えるが、読み戻すと別の値になる
-        Corrupting,
+        Corrupting(RefCell<HashMap<String, [u8; 32]>>),
         /// 保管先を見てはならない場面で使う
         Untouchable,
     }
@@ -223,7 +237,7 @@ mod tests {
                 Self::NoProvider => Find::NoProvider("繋がらない".into()),
                 Self::Locked => Find::Locked,
                 Self::NoCollection | Self::Unwritable => Find::Missing,
-                Self::Corrupting => Find::Key(KEY),
+                Self::Corrupting(_) => Find::Key(KEY),
                 Self::Untouchable => panic!("保管先を見ている"),
             }
         }
@@ -238,8 +252,17 @@ mod tests {
                 Self::Locked => Create::Locked,
                 Self::NoCollection => Create::NoCollection,
                 Self::Unwritable => Create::Failed("書けない".into()),
-                Self::Corrupting => Create::Done,
+                Self::Corrupting(items) => {
+                    items.borrow_mut().insert(id.to_owned(), *key);
+                    Create::Done
+                }
                 Self::Untouchable => panic!("保管先を見ている"),
+            }
+        }
+
+        fn delete(&self, id: &str) {
+            if let Self::Usable(items) | Self::Corrupting(items) = self {
+                items.borrow_mut().remove(id);
             }
         }
     }
@@ -380,11 +403,16 @@ mod tests {
         assert_ne!(other_key, key, "鍵は作るたびに変わる");
         assert_ne!(other_id, id, "ID は作るたびに変わる");
 
-        let unreadable = outcome(None, &FakeStore::Corrupting);
+        let store = FakeStore::Corrupting(RefCell::default());
+        let unreadable = outcome(None, &store);
         assert!(
             matches!(unreadable, Outcome::Volatile(_)),
             "作った鍵を読み戻せなければ保存しない: {unreadable:?}"
         );
+        let FakeStore::Corrupting(items) = store else {
+            unreachable!();
+        };
+        assert!(items.borrow().is_empty(), "読み戻せなかった項目は残さない");
     }
 
     #[test]

@@ -119,7 +119,7 @@ impl eframe::App for Window<'_> {
                         );
                         ui.horizontal(|ui| {
                             if ui.button(RichText::new("作り直す").color(p.bad)).clicked() {
-                                load = Some(|b| b.reset(&platform::open_vault));
+                                load = Some(|b| b.reset(&platform::opener()));
                             }
                             if ui.button("やめる").clicked() {
                                 self.confirm_reset = false;
@@ -132,7 +132,7 @@ impl eframe::App for Window<'_> {
                             egui::Button::new(RichText::new("もう一度試す").color(p.on_accent))
                                 .fill(p.accent);
                         if ui.add(retry).clicked() {
-                            load = Some(|b| b.retry(&platform::open_vault));
+                            load = Some(|b| b.retry(&platform::opener()));
                         }
                         if blocked.can_reset() && ui.button("作り直す…").clicked() {
                             self.confirm_reset = true;

@@ -124,10 +124,19 @@ impl Unavailable {
     pub fn message(&self) -> &'static str {
         match *self {}
     }
+
+    pub fn unsaved_vault(&self) -> Option<Vault> {
+        match *self {}
+    }
 }
 
 pub fn open_vault(_protection: Option<&serde_json::Value>) -> Result<Vault, Unavailable> {
     Ok(Vault)
+}
+
+/// 設定ファイルの記録に合う守り方を得る関数を作る
+pub fn opener() -> impl Fn(Option<&serde_json::Value>) -> Result<Vault, Unavailable> {
+    open_vault
 }
 
 fn dpapi(b: &[u8], seal: bool) -> io::Result<Vec<u8>> {
